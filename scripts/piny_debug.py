@@ -1353,6 +1353,26 @@ def identify(p,out,adapter_khz=None,resume_if_halted=None,read_reset_cause=False
     return result
 
 
+def systemview_sample(systemview,name='OS_IP_WebServer.SVDat'):
+    """SEGGER's bundled sample recording for the SystemView executable ``systemview``.
+
+    On Windows and Linux ``Sample/`` sits beside the executable. On macOS the executable is
+    ``SystemView.app/Contents/MacOS/SystemView`` and ``Sample/`` sits beside the BUNDLE (measured:
+    ``/Applications/SEGGER/SystemView_V412a/Sample``), so the directory holding the ``.app`` is
+    asked too. The first existing file wins; when none exists the conventional spelling is
+    returned so the error names a real expectation.
+    """
+    exe=Path(systemview)
+    candidates=[exe.parent/'Sample'/name]
+    for parent in exe.parents:
+        if parent.suffix=='.app':
+            candidates.append(parent.parent/'Sample'/name)
+            break
+    for candidate in candidates:
+        if candidate.is_file():return candidate
+    return candidates[0]
+
+
 def license_check(p):
     """Prove the SystemView license dialog can be answered without human input.
 
@@ -1361,7 +1381,7 @@ def license_check(p):
     """
     import piny_view
     systemview=tool_path(p,'systemview')
-    sample=Path(systemview).parent/'Sample'/'OS_IP_WebServer.SVDat'
+    sample=systemview_sample(systemview)
     report={'executable':systemview,'sample':str(sample),'sample_exists':sample.is_file(),
             'bridge_available':piny_view.available()}
     if not sample.is_file():raise ValueError('Bundled SystemView sample recording not found: '+str(sample))
