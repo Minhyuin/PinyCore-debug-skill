@@ -18,6 +18,12 @@
   "jlink_gdb_server": "C:/Program Files/SEGGER/JLink/JLinkGDBServerCL.exe",
   "systemview": "C:/Program Files/SEGGER/SystemView/SystemView.exe",
   "openocd": "C:/path/to/openocd/bin/openocd.exe",
+  "_tools_by_platform_comment": [
+    "The paths above are Windows spellings. On Linux and macOS replace them, or delete them and let doctor find the tools.",
+    "macOS: gdb /Applications/ArmGNUToolchain/<release>/arm-none-eabi/bin/arm-none-eabi-gdb (or /opt/homebrew/bin/arm-none-eabi-gdb),",
+    "jlink_gdb_server /Applications/SEGGER/JLink/JLinkGDBServerCLExe, systemview /Applications/SEGGER/SystemView/SystemView.app",
+    "(the bundle is resolved to the program inside it). Linux: /opt/SEGGER/JLink/JLinkGDBServerCLExe and the like."
+  ],
 
   "_probe_comment": "jlink for a SEGGER probe (SEGGER's driver owns the device, OpenOCD cannot open it); openocd for CMSIS-DAP/ST-Link.",
   "probe": "jlink",
