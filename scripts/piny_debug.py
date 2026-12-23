@@ -932,6 +932,17 @@ def doctor(p,portable=False,write_profile=None):
                                       'liveness check will report checked:false and a flash will '
                                       'have no proof that the board is running.')
     report['problems']=_portability_problems(p,report,discovery)
+    # Whether the SystemView licence dialog can be answered without a human. Read-only: nothing is
+    # launched and nothing prompts. Only a backend that knows how to fix itself contributes a
+    # problem line -- on macOS, the missing Accessibility permission and where to grant it.
+    try:
+        import piny_view
+        report['license_dialog']=piny_view.status()
+    except Exception as exc:
+        report['license_dialog']={'backend':None,'ready':False,'problems':[],
+                                  'note':'could not inspect the dialog backend: '+str(exc)}
+    if p.get('systemview') or 'systemview' in discovery['tools']:
+        report['problems'].extend(report['license_dialog'].get('problems') or [])
     if portable:
         report['portable']=portability_report(p,discovery,report)
     if write_profile:
@@ -1000,7 +1011,12 @@ def portability_report(p,discovery,doctor_report,reference=None):
             bound.append({'key':key,'value':p[key],'kind':'target','ok':None,
                           'from':('chip table' if key in supplied else 'profile'),
                           'why':_TARGET_KEY_WHY.get(key,'a property of the rig, not of the machine')})
-    return {'bound_keys':bound,
+    import piny_tools
+    layout=piny_tools.inventory()
+    return {'platform':piny_tools.platform_key(),
+            'search_space':layout.describe() if layout is not None and hasattr(layout,'describe')
+                           else {'platform':'windows','bases':list(piny_tools.default_bases())},
+            'bound_keys':bound,
             'machine_keys':list(machine_keys),'target_keys':list(target_keys),
             'note':('"machine" entries may legitimately differ per computer and can be relocated '
                     'by discovery. "target" entries describe the board and probe: copying them to '

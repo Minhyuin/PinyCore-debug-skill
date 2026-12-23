@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Answer SEGGER SystemView's blocking licence dialog, on Windows or on Linux.
+"""Answer SEGGER SystemView's blocking licence dialog, on Windows, Linux or macOS.
 
 Why this module exists
 ----------------------
@@ -19,6 +19,10 @@ because the way a dialog is answered is the one thing that genuinely differs by 
   * ``piny_view_x11`` sends X events and, when that does not take, drives a real pointer click
     through XTest. X11 has no exact equivalent of ``PostMessage``, so the fallback is not
     optional there.
+  * ``piny_view_macos`` reads the dialog's controls through System Events (``osascript``) and
+    presses Accept by name with the Accessibility ``AXPress`` action, falling back to a click
+    synthesised with CoreGraphics. Both need the Accessibility permission, which ``status()``
+    reports without prompting.
 
 Both report the same keys, so a caller never has to care which one ran. A platform with no
 backend reports ``answered: False`` with a reason instead of pretending or raising: the caller
@@ -31,6 +35,7 @@ from __future__ import annotations
 import ctypes
 import ctypes.wintypes
 import os
+import subprocess
 import sys
 import time
 
@@ -83,7 +88,7 @@ BUTTON_FONT_PX = 9
 #: X session -- it is a deliberately generous starting point, and `accept_license` retries
 #: every `RETRY_INTERVAL_S` while the dialog is up, so arriving early costs one retry rather
 #: than the run. Lowering it on a real machine is a measurement, not a guess to copy from here.
-ARM_SECONDS = {'nt': DIALOG_ARM_S, 'posix': 4.0}
+ARM_SECONDS = {'nt': DIALOG_ARM_S, 'posix': 4.0, 'darwin': 4.0}
 
 #: Backend module per platform, most capable first. Resolved at call time rather than imported
 #: at module level: a Windows-only backend imported here would make this file unimportable on
@@ -93,13 +98,20 @@ ARM_SECONDS = {'nt': DIALOG_ARM_S, 'posix': 4.0}
 BACKENDS = {
     'nt': ('piny_view_win32',),
     'posix': ('piny_view_x11',),
+    'darwin': ('piny_view_macos',),
 }
+
+
+def _platform():
+    """``nt``, ``darwin`` or ``posix``: ``os.name`` says ``posix`` on a Mac too."""
+    if os.name == 'nt':
+        return 'nt'
+    return 'darwin' if sys.platform == 'darwin' else 'posix'
 
 
 def _candidates():
     """Backend module names for this platform, in preference order."""
-    platform = 'nt' if os.name == 'nt' else 'posix'
-    return BACKENDS.get(platform, ())
+    return BACKENDS.get(_platform(), ())
 
 
 def backend():
@@ -145,8 +157,9 @@ def _call(name, *args, **kwargs):
     module = backend()
     if module is None:
         raise RuntimeError('License dialog handling needs a supported desktop session: on '
-                           'Windows user32, on Linux an X display (and XTest). This session '
-                           'has neither, so the dialog has to be answered by hand.')
+                           'Windows user32, on Linux an X display (and XTest), on macOS '
+                           'osascript with the Accessibility permission. This session has none '
+                           'of them, so the dialog has to be answered by hand.')
     _overlay(module)
     return getattr(module, name)(*args, **kwargs)
 
@@ -325,8 +338,45 @@ def find_default_button(window):
 
 def arm_seconds(platform=None):
     """The settle delay to use before the first press on this platform."""
-    key = platform or ('nt' if os.name == 'nt' else 'posix')
+    key = platform or _platform()
     return ARM_SECONDS.get(key, DIALOG_ARM_S)
+
+
+def status():
+    """What this session can do about the dialog, for ``doctor``. Runs nothing that can prompt.
+
+    ``backend`` is None when nothing can answer the dialog here. A backend that knows more about
+    its own readiness (the macOS one: is the Accessibility permission granted?) adds it through its
+    own ``status()``; ``problems`` is a list of sentences that say what to do.
+    """
+    module = backend()
+    report = {'backend': module.__name__.rsplit('.', 1)[-1] if module is not None else None,
+              'platform': _platform(), 'ready': module is not None, 'problems': []}
+    if module is None:
+        # A note, not a problem: a headless Linux runner has no backend by design, and doctor
+        # must not start reporting that as something to fix.
+        report['note'] = ('no dialog backend in this session: the SystemView licence dialog has '
+                          'to be answered by hand (--no-auto-accept-license)')
+        return report
+    extra = getattr(module, 'status', None)
+    if callable(extra):
+        try:
+            report.update(extra())
+        except Exception as exc:              # a status probe must never take doctor down
+            report['problems'].append('could not read the dialog backend state: %s' % exc)
+    return report
+
+
+def _diagnosis():
+    """The backend's own explanation of an empty lookup (a missing permission), or None."""
+    module = backend()
+    explain = getattr(module, 'diagnose', None) if module is not None else None
+    if not callable(explain):
+        return None
+    try:
+        return explain()
+    except Exception:
+        return None
 
 
 def button_layout(window, client=None):
@@ -385,6 +435,16 @@ def _alive(process_id):
             return code.value == 259
         finally:
             ctypes.windll.kernel32.CloseHandle(process)
+    if sys.platform == 'darwin':
+        # No /proc on macOS, and `kill(pid, 0)` succeeds on a zombie, so a process that has just
+        # exited would read as alive -- which is exactly the declined-dialog case this guards.
+        try:
+            out = subprocess.run(['ps', '-o', 'stat=', '-p', str(int(process_id))],
+                                 capture_output=True, text=True, timeout=5).stdout.strip()
+        except (OSError, ValueError, subprocess.SubprocessError):
+            out = None
+        if out is not None:
+            return bool(out) and not out.startswith('Z')
     try:
         with open('/proc/%d/stat' % int(process_id), 'rb') as handle:
             fields = handle.read().rsplit(b')', 1)[-1].split()
@@ -429,7 +489,7 @@ def accept_license(process_id=None, timeout=30.0, auto_accept=True, poll=0.25, f
     if not available():
         report['note'] = ('no dialog backend for this session: answer the license dialog by '
                           'hand, or run SystemView with a display attached '
-                          '(Windows: user32; Linux: an X display with XTest)')
+                          '(Windows: user32; Linux: an X display with XTest; macOS: osascript)')
         return report
     arm_seconds = arm_seconds if arm_seconds is not None else sys.modules[__name__].arm_seconds()
     start = time.monotonic()
@@ -443,6 +503,11 @@ def accept_license(process_id=None, timeout=30.0, auto_accept=True, poll=0.25, f
         report['waited_seconds'] = round(time.monotonic() - start, 2)
         report['note'] = ('no license dialog appeared within timeout; either it was already '
                           'answered for this session or SystemView failed to start')
+        # On macOS a missing permission also reads as "no window", so ask the backend before
+        # letting the user believe the dialog never appeared.
+        reason = _diagnosis()
+        if reason:
+            report['note'] += '; or the window could not be read: ' + reason
         return report
     report['dialog_seen'] = True
     report['title'] = dialog['title']

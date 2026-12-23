@@ -9,6 +9,7 @@ installed is that measurement (see references/portability.md).
 """
 from __future__ import annotations
 
+import json
 import sys
 import tempfile
 import types
@@ -17,9 +18,11 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
+import piny_debug as d                                         # noqa: E402
 import piny_linux as pl                                        # noqa: E402
 import piny_macos as pm                                        # noqa: E402
 import piny_tools as pt                                        # noqa: E402
+import piny_view as v                                          # noqa: E402
 
 
 def touch(path, mode=0o755):
@@ -171,6 +174,66 @@ class DispatchTests(unittest.TestCase):
             report = pt.discover({'probe': 'jlink', 'gdb': '/x/arm-none-eabi-gdb',
                                   'jlink_gdb_server': '/x/JLinkGDBServerCLExe'})
         self.assertNotIn('registry', report['tools']['gdb']['searched'])
+
+
+class DoctorTests(unittest.TestCase):
+    def profile(self, directory):
+        payload = {'name': 'mac', 'project': directory, 'elf': 'build/app.elf', 'probe': 'jlink',
+                   'gdb': '/gone/arm-none-eabi-gdb', 'jlink_gdb_server': '/gone/JLinkGDBServerCLExe',
+                   'systemview': '/gone/SystemView.app'}
+        path = Path(directory) / 'p.json'
+        path.write_text(json.dumps(payload), encoding='utf-8')
+        return d.load_profile(path, discover_tools=False)
+
+    def test_a_missing_accessibility_permission_becomes_a_problem_with_a_place_to_fix_it(self):
+        import piny_view_macos as mac
+        with tempfile.TemporaryDirectory() as t:
+            profile = self.profile(t)
+            with mock.patch.object(v, 'backend', return_value=mac), \
+                 mock.patch.object(mac, 'accessibility_trusted', return_value=False), \
+                 mock.patch.object(mac, 'osascript_path', return_value='/usr/bin/osascript'), \
+                 mock.patch.object(mac, '_run_script') as script, \
+                 mock.patch.object(d, 'tick_symbol_from_elf', return_value=None):
+                report = d.doctor(profile)
+        self.assertFalse(script.called, 'doctor must not run an AppleScript (it can prompt)')
+        self.assertEqual(report['license_dialog']['backend'], 'piny_view_macos')
+        self.assertFalse(report['license_dialog']['ready'])
+        joined = ' | '.join(report['problems'])
+        self.assertIn('Privacy & Security > Accessibility', joined)
+
+    def test_a_granted_permission_adds_no_problem(self):
+        import piny_view_macos as mac
+        with tempfile.TemporaryDirectory() as t:
+            profile = self.profile(t)
+            with mock.patch.object(v, 'backend', return_value=mac), \
+                 mock.patch.object(mac, 'accessibility_trusted', return_value=True), \
+                 mock.patch.object(mac, 'osascript_path', return_value='/usr/bin/osascript'), \
+                 mock.patch.object(mac, 'available', return_value=True), \
+                 mock.patch.object(d, 'tick_symbol_from_elf', return_value=None):
+                report = d.doctor(profile)
+        self.assertTrue(report['license_dialog']['ready'])
+        self.assertFalse(any('Accessibility' in p for p in report['problems']))
+
+    def test_no_backend_is_a_note_not_a_problem(self):
+        # A headless Linux runner has no backend by design; doctor must not start flagging it.
+        with tempfile.TemporaryDirectory() as t:
+            profile = self.profile(t)
+            with mock.patch.object(v, 'backend', return_value=None), \
+                 mock.patch.object(d, 'tick_symbol_from_elf', return_value=None):
+                report = d.doctor(profile)
+        self.assertIsNone(report['license_dialog']['backend'])
+        self.assertIn('answered by hand', report['license_dialog']['note'])
+        self.assertFalse(any('dialog' in p for p in report['problems']))
+
+    def test_the_portable_view_names_the_platform_and_its_search_space(self):
+        with tempfile.TemporaryDirectory() as t:
+            profile = self.profile(t)
+            with mock.patch.object(pt, 'platform_key', return_value='darwin'), \
+                 mock.patch.object(pt, 'inventory', return_value=pm), \
+                 mock.patch.object(d, 'tick_symbol_from_elf', return_value=None):
+                report = d.doctor(profile, portable=True)
+        self.assertEqual(report['portable']['platform'], 'darwin')
+        self.assertEqual(report['portable']['search_space']['platform'], 'macos')
 
 
 if __name__ == '__main__':
