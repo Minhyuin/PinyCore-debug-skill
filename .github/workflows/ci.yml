@@ -21,7 +21,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest, macos-latest]
         python: ['3.10', '3.13']
     steps:
       - uses: actions/checkout@v4
@@ -40,6 +40,23 @@ jobs:
         run: |
           python -X utf8 scripts/piny_debug.py --version
           python -X utf8 scripts/piny_trace.py --version
+
+      # os.name is "posix" on a Mac as on Linux, so a Mac that silently fell back to the Linux
+      # search space or the X11 backend would still pass every test above. Assert the dispatch.
+      # Nothing here runs an AppleScript: talking to System Events can raise a permission prompt
+      # that nobody on a runner can answer, and status() is documented never to do that.
+      - name: A Mac picks the macOS modules, not the Linux ones
+        if: runner.os == 'macOS'
+        run: |
+          python -X utf8 - <<'PY'
+          import sys
+          sys.path.insert(0, 'scripts')
+          import piny_tools, piny_view
+          assert piny_tools.platform_key() == 'darwin', piny_tools.platform_key()
+          assert piny_tools.inventory().__name__ == 'piny_macos', piny_tools.inventory()
+          assert piny_view.backend_name() == 'piny_view_macos', piny_view.backend_name()
+          print('status:', piny_view.status())
+          PY
 
   # The Windows and Linux halves of the package are genuinely different code -- a Win32 backend and
   # an X11 backend for the same licence dialog, and two different install-directory vocabularies --

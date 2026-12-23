@@ -1,4 +1,4 @@
-# Migrating PinyCore-debug to another machine (Windows or Linux)
+# Migrating PinyCore-debug to another machine (Windows, Linux or macOS)
 
 The package was developed against one rig. This file is what to do on the next one, and what
 "portable" does and does not mean here.
@@ -43,7 +43,9 @@ Nothing in the scripts. The only absolute path in the host code is
 SYSTEMVIEW_INI = Path.home()/'AppData'/'Roaming'/'SEGGER'/'SEGGER SystemView.ini'   # piny_trace.py:261
 ```
 
-which is correct on any Windows installation because it starts from `Path.home()`. Every other
+which is correct on any Windows installation because it starts from `Path.home()`. On Linux and
+macOS that file does not exist, so the `LoadDataOnStart` guard described in SKILL.md is skipped
+there; where SystemView keeps its settings on those platforms has not been measured. Every other
 path is read out of the profile named by `--profile`. So the machine-specific surface is exactly
 one file: `profiles/<rig>.json`.
 
@@ -59,20 +61,22 @@ needs no new numbers, and a profile that states a value anyway still wins.
 1. **The profile's own value**, whenever it points at a file that exists. An explicit
    configuration always wins, and discovery never rewrites a working profile behind your back.
 2. **PATH** (`shutil.which`), under the usual names: `arm-none-eabi-gdb`, `JLinkGDBServerCL`,
-   `JLinkGDBServer`, `SystemView`, `openocd` -- and on Linux also `JLinkGDBServerCLExe`, which is
-   what SEGGER ships for a 64-bit Linux J-Link install.
+   `JLinkGDBServer`, `SystemView`, `openocd` -- and on Linux and macOS also `JLinkGDBServerCLExe`,
+   which is what SEGGER ships for its POSIX J-Link installs.
 3. **The conventional install directories.** On Windows these are `%ProgramFiles%`,
    `%ProgramFiles(x86)%`, `%ProgramW6432%`, `%ProgramData%`, `%LOCALAPPDATA%\Programs`,
    `%USERPROFILE%\scoop\apps`, `%ChocolateyInstall%` and the literal `C:\Program Files*`; on Linux
    `/usr/local/bin`, `/usr/bin`, `/opt/SEGGER`, `/opt`, `/usr/local`, `/snap/bin`, `/app`,
-   `~/.local/bin`, `~/.local/opt` and `$XDG_DATA_HOME`. Both are matched against the same layouts
+   `~/.local/bin`, `~/.local/opt` and `$XDG_DATA_HOME`; on macOS `/Applications/SEGGER`,
+   `/Applications`, Homebrew's `/opt/homebrew` (Apple Silicon) and `/usr/local` (Intel),
+   `~/Applications` and `~/.local/bin` (see "macOS" below). Windows and Linux are matched against the same layouts
    (`SEGGER/JLink*/`, `SEGGER/SystemView*/`, `OpenOCD/bin/`, chocolatey's OpenOCD path,
    `arm-gnu-toolchain*/bin`). A version-less directory (`SEGGER/JLink`) is preferred to a
    release-stamped one because it is the name the user controls; stamped directories are the
    fallback. On Linux a candidate must be executable, and a hit's label says which kind of
    directory answered (`SEGGER J-Link GDB server (version-less)`).
 4. **The registry** (`HKLM\SOFTWARE\SEGGER\J-Link`, `HKLM\SOFTWARE\WOW6432Node\SEGGER\J-Link`,
-   and the matching SystemView keys), read through `winreg` only on Windows. On Linux this step
+   and the matching SystemView keys), read through `winreg` only on Windows. On Linux and macOS this step
    does not exist and is not even listed in `searched` -- a registry lookup there would send you
    looking for something the platform does not have.
 
@@ -80,6 +84,34 @@ Every result carries the step that answered it (`source`: `profile`, `PATH: <nam
 `<install label>`, or `registry: <key>`), so a wrong answer is diagnosable rather than merely
 wrong. Duplicate paths are collapsed case-insensitively, because a PATH hit is usually also an
 install-directory hit.
+
+## macOS
+
+`os.name` is `posix` on a Mac as on Linux, so the platform is told apart by `sys.platform`
+(`piny_tools.platform_key()` returns `darwin`) and the search space lives in its own module,
+`scripts/piny_macos.py`. It differs from Linux in three places:
+
+- **SEGGER's application folder.** J-Link installs to `/Applications/SEGGER/JLink_V<release>`
+  with a version-less `/Applications/SEGGER/JLink` beside it, and the binaries carry the POSIX
+  names (`JLinkGDBServerCLExe`, `JLinkExe`, `JLinkRTTLoggerExe`). The version-less directory wins.
+- **SystemView is an application bundle.** The program that parses the command line is
+  `SystemView.app/Contents/MacOS/SystemView`; that is what discovery returns, and a profile that
+  names the bundle (`.../SystemView.app`) is resolved to the program inside it, with source
+  `profile`.
+- **The Arm toolchain and Homebrew.** The Arm GNU Toolchain `.pkg` installs to
+  `/Applications/ArmGNUToolchain/<release>/arm-none-eabi/bin`; a Homebrew formula lands in
+  `/opt/homebrew/bin` on Apple Silicon and `/usr/local/bin` on Intel.
+
+The prefix rule, the executable-bit requirement, the version-less ordering and the same-file
+deduplication are `piny_linux.py`'s, reused rather than copied.
+
+The licence dialog has its own backend, `scripts/piny_view_macos.py`, built from `osascript`
+(System Events) and CoreGraphics through `ctypes` -- no third-party package. It needs the app that
+runs the scripts (Terminal, iTerm, the IDE hosting the agent) to be allowed under **System Settings
+> Privacy & Security > Accessibility**; the first automatic answer also asks once for Automation
+permission to control "System Events". `doctor` reads the Accessibility state with
+`AXIsProcessTrusted` -- without prompting and without running a script -- reports it under
+`license_dialog`, and adds a line to `problems[]` that says where to grant it when it is missing.
 
 ## What to change, and what never to copy
 
@@ -150,8 +182,8 @@ machine actually has; a missing tool is reported, not invented.
 
 ## What has and has not been verified
 
-- Verified: the whole test suite (213 tests) runs against temporary directories
-  and patched probes on both platforms, so it exercises the discovery logic without depending on
+- Verified: the whole test suite (255 tests) runs against temporary directories
+  and patched probes on every platform, so it exercises the discovery logic without depending on
   what this machine has installed. The skipped count is a machine fact, not a constant: a plain
   Windows account skips 2 (no symlink privilege, no X display), the CI Windows runner skips 1, and
   a Linux host swaps in its own set (no `%VAR%` install vocabulary, no registry, plus the dialog
@@ -164,8 +196,11 @@ machine actually has; a missing tool is reported, not invented.
   `test_chips.py` the silicon table (each entry against the board reading or the firmware source,
   and the two families' reset-cause registers actually differing), `test_linux.py` the Linux half
   (install bases, `%VAR%` expansion, SEGGER's Linux executable spellings, version-less-directory
-  preference, platform dispatch), and `test_view_x11.py` the X11
-  licence-dialog backend.
+  preference, platform dispatch), `test_macos.py` the macOS half (SEGGER's application folder,
+  SystemView's bundle, the Arm `.pkg` and Homebrew layouts, `platform_key()`), `test_view_x11.py`
+  the X11 licence-dialog backend, and `test_view_macos.py` the macOS one (AppleScript parsing, the
+  AX-press-by-name step that never presses Decline, the CoreGraphics fallbacks, the permission
+  diagnosis -- every `osascript` and CoreGraphics call stubbed).
 - Verified: `doctor --portable` on the development rig reports every tool from `profile` with
   `usable: true`; and a deliberately broken profile — `D:/code/PinyCore`, GDB and
   `JLinkGDBServerCL.exe` under `C:/Users/Someone/...` and `D:/Tools/...` — was recovered on this
@@ -176,12 +211,20 @@ machine actually has; a missing tool is reported, not invented.
 - Verified by CI, not by hand: `.github/workflows/ci.yml`'s `x11` job installs `xvfb`, `libx11-6`,
   `libxtst6` and `libxft2`, starts a bare X server, asserts each library loads and that the chosen
   backend really is `piny_view_x11`, and only then runs the suite. This is the only place the X11
-  code path is exercised against real X libraries.
+  code path is exercised against real X libraries. The `tests` matrix also runs on
+  `macos-latest` and asserts that a Mac picks `piny_macos` and `piny_view_macos`.
 - **Not verified: a second real machine, and any Linux host driving the probe.** The Windows
   `INSTALL_BASES` and the registry keys are written from ordinary install layouts, not from a
   survey; the Linux bases are written the same way; and no Linux host has yet flashed this board or
   captured a trace. The X11 dialog geometry reuses the Windows-measured 0.80/0.90 fractions, which
-  is why `click_accept` has a child-centre fallback and reports `where: fraction|child`. On the
+  is why `click_accept` has a child-centre fallback and reports `where: fraction|child`.
+- **Not verified on macOS: any real install or dialog.** The macOS directories are written from the
+  vendors' installers and Homebrew's layout; the only Mac this ran on (Apple Silicon, macOS 27.2)
+  had none of the tools installed, so `doctor --portable` there could only report all four as
+  missing. Nobody has yet answered a real SystemView dialog on a Mac: its title, whether Qt
+  publishes the buttons to Accessibility, and the macOS button metrics are assumptions. Whether
+  SystemView's macOS build accepts the same command line (`-start`/`-stop`/`-save` over its control
+  port) and where it keeps its settings file are also unmeasured. On the
   first new machine, run `doctor --portable` and check the `source` of each entry before trusting
   it, then `identify` before anything else.
 

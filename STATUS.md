@@ -1,6 +1,6 @@
 # PinyCore-debug — 状态交接
 
-最后更新：2026-10-13（J-Link 实板验证 + SystemView 采集打通 + J-Link 烧录打通 + liveness 见证修正 + 可迁移性改造 + 独立仓库与 CI/CD + Linux 主机支持（`v0.2.1`）+ 型号表与 STM32F407 实板支持（已发布 `v0.3.0`））
+最后更新：2026-10-13（J-Link 实板验证 + SystemView 采集打通 + J-Link 烧录打通 + liveness 见证修正 + 可迁移性改造 + 独立仓库与 CI/CD + Linux 主机支持（`v0.2.1`）+ 型号表与 STM32F407 实板支持（已发布 `v0.3.0`）+ macOS 主机支持（2026-12-23，分支 `feat/macos`，未发布、未实板验证））
 包位置：`E:\Ele\Project\rm\PinyCore-debug`（源码与源码测试，独立 git 仓库，远端 <https://github.com/Minhyuin/PinyCore-debug-skill>，当前 `HEAD` = `0cbcc27`，tag `v0.3.0`，版本 `0.3.0`）；已安装副本两份，都已在 2026-10-13 按 `git ls-files` 逐文件 SHA256 同步到 `0.3.0`：`E:\Ele\Project\rm\PinyCore\.dsh\skills\PinyCore-debug`（agent 实际加载的就是这一份，改完必须同步；本次发现整个 `.dsh` 目录曾消失，按用户确认重建）与 `C:\Users\User\.codex\skills\PinyCore-debug`（Codex 侧，保留它自己的 `agents/openai.yaml`）
 
 ## 这个包要做什么
@@ -11,9 +11,9 @@
 
 1. 启动 GDB，读取 MCU 寄存器/符号变量（`scripts/piny_debug.py`）。
 2. 用 SEGGER SystemView 采集实板 CPU 负载并给出可比较的报告（`scripts/piny_trace.py`）。
-3. 模态授权框的自动应答（`scripts/piny_view.py` 分派 + `scripts/piny_view_win32.py` / `scripts/piny_view_x11.py` 两套后端，被上面两个脚本共用）。
+3. 模态授权框的自动应答（`scripts/piny_view.py` 分派 + `scripts/piny_view_win32.py` / `scripts/piny_view_x11.py` / `scripts/piny_view_macos.py` 三套后端，被上面两个脚本共用）。
 
-**换机器（可迁移性，2026-10-12 完成）**：脚本里没有写死任何本机路径，全部从 `--profile` 的 JSON 读取；换机器的动作就是让那份 JSON 在目标机器上成立。`doctor --portable` 会按 profile → PATH → 常见安装目录 → SEGGER 注册表的顺序探测每个工具、**报出是哪一步命中的**，并打印可直接粘贴的 profile 修正；`--write-profile <path>` 才写文件（必须点名）。`profiles/pinycore.example.json` 是模板。`jlink_serial` 缺失只报告、不猜。
+**换机器（可迁移性，2026-10-12 完成）**：脚本里没有写死任何本机路径，全部从 `--profile` 的 JSON 读取；换机器的动作就是让那份 JSON 在目标机器上成立。`doctor --portable` 会按 profile → PATH → 常见安装目录 → SEGGER 注册表的顺序探测每个工具、**报出是哪一步命中的**，并打印可直接粘贴的 profile 修正；`--write-profile <path>` 才写文件（必须点名）。`profiles/pinycore.example.json` 是模板。`jlink_serial` 缺失只报告、不猜。Linux 与 macOS 各有自己的搜索空间（`scripts/piny_linux.py` / `scripts/piny_macos.py`），按 `piny_tools.platform_key()` 分派。
 
 ## 当前状态：两条主路径都已在实板验证通过
 
@@ -230,6 +230,8 @@ python -X utf8 scripts\piny_debug.py --profile profiles\pinycore-f407.json --out
     - **顺带修掉的第二个问题**：`recorded_seconds` 总是比请求的窗口长，因为目标在主机还在建 RTT 通道时就开始记录了（实测 5 s→10.68 s、6 s→11.7 s、10 s→16.1 s，约 5.7–6.1 s 的 attach 延迟）。原来的窗口闸门只允许"不超过请求的两倍"，于是把一个完整、负载求和 100.0 %、零丢弃的 5 s 采集判成不合格——**一个把好数据判坏的闸门本身就是缺陷**，现在改成实测的 `seconds + ATTACH_ALLOWANCE_SECONDS(7.0)`，比原来更严（21 s 窗口从允许 42 s 收到 28 s）。对应用例：`test_the_window_allows_the_measured_attach_latency`。
     - 已排除的假设（保留备查）：**不是设备名/速率/RTT 发现**（`JLinkRTTLogger.exe -Device STM32F407IG -If SWD -Speed 24000 -RTTChannel 0` 打印 `Searching for RTT Control Block...OK.` 和 `3 up-channels found: 0: Terminal 1: SysView`，并读走了那 211 B 待发数据；`ExpDevList` 里 `STM32F407IG` 是合法名字）；**不是授权框**（日志里 `dialog_seen`/`answered` 都是 `true`）；**不是脚本驱动的差别**（F407 与 H723 的 `systemview-record.log` 逐项对应）。另外 `SEGGER_SYSVIEW_START_ON_INIT` 是 0、`objdump` 确认 `SEGGER_SYSVIEW_Conf()` 里只有 `Init` + `SetRAMBase` 没有 `Start`——这**不是**故障原因，而是设计：目标就该等主机发 start，主机现在发得进去了。
 
+14. **macOS 主机支持只做到"有实现 + 有打桩测试 + CI 的 macOS runner"，没有真机工具链、没有实板、没有真实对话框**（2026-12-23，分支 `feat/macos`）：`scripts/piny_macos.py`（发现层：`/Applications/SEGGER/JLink*`、`SystemView.app/Contents/MacOS`、`/Applications/ArmGNUToolchain/*/arm-none-eabi/bin`、Homebrew `/opt/homebrew` 与 `/usr/local`）、`scripts/piny_view_macos.py`（`osascript`/System Events 的 AX 按名字按 `Accept` → CoreGraphics `CGEventPostToPid` → HID 真指针 → 如实失败）、`doctor` 的 `license_dialog` 段与辅助功能权限提示、`tests/test_macos.py` 与 `tests/test_view_macos.py`、CI `tests` 矩阵加 `macos-latest`。在一台 Apple Silicon / macOS 27.2 的机器上跑过 `doctor --portable`：`arm-none-eabi-gdb`、J-Link、SystemView、OpenOCD **一个都没装**，四个都如实报缺，`license_dialog.backend = piny_view_macos`、`accessibility_trusted = true`（那台机器上运行脚本的宿主应用已有辅助功能权限）；本机只有系统 Python 3.9.6 与 Homebrew 的 Python 3.12，测试用 3.12 跑（255 例 OK，`skipped=7`），3.9 也能跑通但低于包声明的 3.10。**已知未覆盖**：SystemView 的 macOS 版是否接受同样的 `-start`/`-stop`/`-save` 与控制端口没量过；`piny_trace.py` 的 `SYSTEMVIEW_INI` 仍是 Windows 的 `%APPDATA%` 路径，在 Linux/macOS 上这份文件不存在，`LoadDataOnStart` 保护会被跳过（Linux 早已如此）；`license-check` 找样例记录用的是 `SystemView.exe` 同级的 `Sample/`，在 `.app` 包里大概率不在那个位置；对话框标题、Qt 是否把按钮暴露给辅助功能、macOS 按钮边距都是假设。`AppleScript` 片段用 `osacompile` 编译通过，但没有对着真实 System Events 运行过（会在本机弹自动化授权框）。
+
 ## 下一步建议
 
 1. ~~**把 F407 的 SystemView 采集弄通**~~ **已完成（2026-10-13）**：根因是采集器沿用了 SystemView 自己记住的 RTT 控制块地址，修复后 `record --profile profiles\pinycore-f407.json` 实板通过（`artifacts/f407-trace-4/`，`usable true`、零丢弃、负载求和 100.0 %）。现在**两块板的"读寄存器/读符号"和"CPU 负载"四条路径都是实板验证过的**；换板子仍然只需要 profile 里一个 `chip`，但 CPU 负载只对同一根探针、同一台机器实测过。
@@ -238,4 +240,5 @@ python -X utf8 scripts\piny_debug.py --profile profiles\pinycore-f407.json --out
 4. 真正的下一步优化候选已定位（`Src/System/INS/INS.cpp:53-104` 的 ~946 Hz 轮询、单次 169 µs 且抖动仅 0.7 %）；F407 实板这一次的 `insTask` 读数是 **33.21 %**（168 MHz，与 H723 不是同一套硬件结论，不要直接相减）。**不要**在未获指示时改动 PinyCore 源码。
 5. 拿到第二台 Windows 机器（或一台 Linux 机器）时先跑 `doctor --portable`，核对 `source` 字段是否符合预期（未完成项 10、12）；Linux 机器上再补一次实板 `identify`/`record`，那样未完成项 12 才算真的收尾。
 6. 可选加固：给 X11 补一条"对真实 X 窗口枚举一次"的用例（在 Xvfb 里用 `XCreateSimpleWindow` 造窗口）。**不要在没有 Linux 机器时盲写**——本机是 Windows，写出来的东西无法执行验证，与未完成项 12 记的是同一个缺口。
+7. 拿到装了 J-Link / SystemView / Arm 工具链的 Mac 时：先 `doctor --portable` 核对 `source`，再 `license-check`（看 `license.attempts` 里哪一步生效、`where` 是 `ax` 还是 `layout`），最后 `identify` 与一次 `record`；按实测结果改 `piny_view_macos.py` 的假设（对话框标题、边距）与 `SYSTEMVIEW_INI` 的 macOS 路径（未完成项 14）。
 

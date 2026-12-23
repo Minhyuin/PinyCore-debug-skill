@@ -3,12 +3,12 @@
 [![CI](https://github.com/Minhyuin/PinyCore-debug-skill/actions/workflows/ci.yml/badge.svg)](https://github.com/Minhyuin/PinyCore-debug-skill/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/Minhyuin/PinyCore-debug-skill?include_prereleases&sort=semver)](https://github.com/Minhyuin/PinyCore-debug-skill/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-![Platform: Windows and Linux](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-0078d4)
+![Platform: Windows, Linux and macOS](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-0078d4)
 ![Python: 3.10+](https://img.shields.io/badge/python-3.10%2B-3776ab)
 
 **PinyCore-debug-skill** 是一个给编码 agent 用的调试技能包：在 **[PinyCore](https://github.com/SCNU-PIONEER/PinyCore)**（STM32 + FreeRTOS）的实板上通过 J-Link 驱动 GDB 读取寄存器与符号变量，用 SEGGER SystemView 采集 CPU 负载，并导出可比较的性能报告。目标是让 agent 自己完成「读寄存器 → 采集负载 → 改代码 → 烧录 → 再采集 → 对比」的闭环。
 
-它不是通用 STM32 烧录工具，也不是 ESP32 开发技能。实板验证目前只在 **Windows + SEGGER J-Link** 上做过（STM32H723、STM32F407）；Linux 侧有单元测试与 CI 覆盖，但还没在实板上跑过。
+它不是通用 STM32 烧录工具，也不是 ESP32 开发技能。实板验证目前只在 **Windows + SEGGER J-Link** 上做过（STM32H723、STM32F407）；Linux 与 macOS 侧有单元测试与 CI 覆盖，但还没在实板上跑过。
 
 **English**: an agent-facing debug skill for PinyCore (STM32 / FreeRTOS) firmware: drive GDB over J-Link to read registers and symbol variables, capture real-board CPU load through SEGGER SystemView, and compare before/after performance.
 
@@ -18,12 +18,12 @@
 
 # 🎯Requirements
 
-1. Windows 或 Linux
+1. Windows、Linux 或 macOS（含 Apple Silicon）
 2. Python >= 3.10（主机脚本只用标准库，无 pip 依赖）
 3. [Arm GNU Toolchain](https://developer.arm.com/downloads/-/arm-gnu-toolchain-downloads)（`arm-none-eabi-gdb`）
 4. [SEGGER J-Link](https://www.segger.com/downloads/jlink/)
 5. [SEGGER SystemView](https://www.segger.com/downloads/systemview/)
-6. Linux 上另需 `libX11` / `libXtst` / `libXft`（用于应答 SystemView 的许可证对话框）
+6. 应答 SystemView 许可证对话框：Linux 上另需 `libX11` / `libXtst` / `libXft`；macOS 上需在「系统设置 > 隐私与安全性 > 辅助功能」里允许运行脚本的终端或 IDE（`doctor` 会检查并提示）
 
 # 🌟Getting started
 
@@ -46,7 +46,7 @@ python -X utf8 scripts\piny_debug.py doctor --portable
 python -X utf8 scripts\piny_debug.py doctor --write-profile profiles\pinycore.json
 ```
 
-Linux 上把反斜杠换成斜杠、`Copy-Item` 换成 `cp`。换机器见 [references/portability.md](references/portability.md)；换芯片只需在 profile 里写一个 `chip` 键（当前有 `stm32h723vgtx`、`stm32f407ighx`），见 SKILL.md「加一块新芯片」。
+Linux / macOS 上把反斜杠换成斜杠、`Copy-Item` 换成 `cp`。换机器见 [references/portability.md](references/portability.md)；换芯片只需在 profile 里写一个 `chip` 键（当前有 `stm32h723vgtx`、`stm32f407ighx`），见 SKILL.md「加一块新芯片」。
 
 ## 🐞Usage
 
