@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Find the host tools a profile names, so a profile can move between Windows machines.
+"""Find the host tools a profile names, so a profile can move between machines.
 
 A profile records absolute paths, and those paths are the only part of this skill that is
 bound to one machine: every script reads its executables out of the profile and hard-codes
@@ -14,6 +14,9 @@ always reports WHICH step answered:
     2. PATH, via ``shutil.which`` (an installed toolchain usually lands here);
     3. the conventional install directories per tool;
     4. the uninstall/install registry keys SEGGER and Arm write (Windows only).
+
+Linux and macOS describe their own search spaces in ``piny_linux.py`` and ``piny_macos.py``;
+this file holds the Windows vocabulary and the dispatch between the three.
 
 Nothing here writes anything, imports a third-party package, or raises when a tool is absent:
 discovery is a report, and the caller decides what to do about a miss. Python standard
@@ -58,7 +61,8 @@ INSTALL_PATTERNS = {
 
 #: Directories searched with ``INSTALL_PATTERNS``, most specific first. ``%ProgramFiles%``
 #: style variables are expanded; unset variables drop out silently, which is what makes this
-#: work on a machine that has only some of them. Linux has its own list, in ``piny_linux.py``.
+#: work on a machine that has only some of them. Linux and macOS have their own lists, in
+#: ``piny_linux.py`` and ``piny_macos.py``.
 INSTALL_BASES = (
     r'%ProgramFiles%',
     r'%ProgramFiles(x86)%',
@@ -75,7 +79,9 @@ INSTALL_BASES = (
 #: a Windows-only import here would make the whole package unimportable on the machine it is
 #: supposed to migrate TO, and ``winreg`` is not the only such import (``ctypes.windll`` is
 #: another). An empty value means "this machine uses the vocabulary defined in this file".
-PLATFORM_INVENTORY = {'nt': '', 'posix': 'piny_linux'}
+#: ``darwin`` is listed separately from ``posix`` because ``os.name`` cannot tell a Mac from a
+#: Linux box, and the two keep their tools in different places (see ``platform_key``).
+PLATFORM_INVENTORY = {'nt': '', 'posix': 'piny_linux', 'darwin': 'piny_macos'}
 
 #: Registry locations that record an install directory rather than a bare executable. Each
 #: entry is (tool key, hive, subkey, value names to try, relative executable path). The
@@ -115,13 +121,28 @@ def _is_linux():
     return os.name == 'posix' and sys.platform.startswith('linux')
 
 
+def _is_macos():
+    return sys.platform == 'darwin'
+
+
+def platform_key():
+    """This machine's key in ``PLATFORM_INVENTORY``: ``nt``, ``darwin`` or ``posix``.
+
+    ``os.name`` alone is not enough: it says ``posix`` on a Mac too, and a Mac searched with the
+    Linux vocabulary looks in ``/opt/SEGGER`` for tools SEGGER installed under ``/Applications``.
+    """
+    if os.name == 'nt':
+        return 'nt'
+    return 'darwin' if _is_macos() else 'posix'
+
+
 def inventory(platform=None):
     """The layout module for ``platform`` (default: this machine), or None for the built-ins.
 
     Returning None -- rather than a module with the same names -- is the point: on Windows the
     vocabulary in this file IS the platform's, and a caller can tell the two apart.
     """
-    platform = os.name if platform is None else platform
+    platform = platform_key() if platform is None else platform
     if platform == 'nt':
         return None
     name = PLATFORM_INVENTORY.get(platform) or (PLATFORM_INVENTORY.get('posix')
@@ -396,7 +417,8 @@ def jlink_companions(server_path):
     """The J-Link CLIs that sit beside a resolved GDB server, with their existence.
 
     Which names to look for is the platform's business: Windows has ``JLink.exe`` and
-    ``JLinkRTTLogger.exe``, Linux the same tools spelled ``JLinkExe`` and ``JLinkRTTLoggerExe``.
+    ``JLinkRTTLogger.exe``, Linux and macOS the same tools spelled ``JLinkExe`` and
+    ``JLinkRTTLoggerExe``.
     """
     base = Path(server_path).parent if server_path else None
     out = {}
