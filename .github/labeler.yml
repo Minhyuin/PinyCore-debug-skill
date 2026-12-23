@@ -2,23 +2,28 @@
 #
 # The first group is the one a contributor controls: the branch prefix is the type in the commit
 # convention documented in CONTRIBUTING.md, so a `fix/` branch labels itself.
+#
+# Each label is ONE key. js-yaml, which the action parses this with, rejects a repeated key
+# ("duplicated mapping key") instead of merging it, so a label matched by branch AND by content
+# lists both rules under that one key. Bare rules under a label are OR-ed (they all go into one
+# implicit `any:`), so either one applies the label.
 bug:
   - head-branch: ['^fix/', '^bugfix/', '^hotfix/']
 enhancement:
   - head-branch: ['^feat/', '^feature/']
 documentation:
   - head-branch: ['^doc/', '^docs/']
+  # By content as well: a change to the docs is a documentation change whatever the branch is called.
+  - changed-files:
+      - any-glob-to-any-file: ['**/*.md', 'SKILL.md', 'STATUS.md', 'references/**']
 performance:
   - head-branch: ['^perf/']
 
-# The second group is by content. A change to the docs is a documentation change whatever the
-# branch is called, and a change under `.github/` is a workflow change even when it is a typo fix.
+# The second group is by content only. A change under `.github/` is a workflow change even when it
+# is a typo fix. (`documentation` also matches by content; that rule sits under its key above.)
 workflow:
   - changed-files:
       - any-glob-to-any-file: ['.github/**', 'tools/check_repo.py', 'tools/check_workflows.py']
-documentation:
-  - changed-files:
-      - any-glob-to-any-file: ['**/*.md', 'SKILL.md', 'STATUS.md', 'references/**']
 tests:
   - changed-files:
       - any-glob-to-any-file: ['tests/**']
