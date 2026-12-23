@@ -134,6 +134,27 @@ class AcceptTests(unittest.TestCase):
         self.assertEqual(report['method'], 'ax-press')
         self.assertFalse(click.called, 'no geometry once the named press worked')
 
+    def test_the_v4_sfl_button_is_accepted_and_the_others_are_not(self):
+        # SystemView V4.12a's strings: "&Continue under SFL", "&Continue under SFL (%1s)",
+        # "&Decline", "&License Manager". Only the first two spellings may ever be pressed.
+        for title in ('&Continue under SFL', '&Continue under SFL (5s)', 'Accept'):
+            self.assertIn(m._label(title), m.ACCEPT_LABELS, title)
+        for title in ('&Decline', 'Decline', '&License Manager', 'License Manager...', ''):
+            self.assertNotIn(m._label(title), m.ACCEPT_LABELS, title)
+        controls = [{'hwnd': (4242, 1, 2), 'class': 'AXButton', 'text': '&Decline',
+                     'rect': (1050, 589, 1123, 615)},
+                    {'hwnd': (4242, 1, 3), 'class': 'AXButton', 'text': '&License Manager',
+                     'rect': (800, 589, 900, 615)},
+                    {'hwnd': (4242, 1, 4), 'class': 'AXButton', 'text': '&Continue under SFL (3s)',
+                     'rect': (920, 589, 1040, 615)}]
+        pressed = []
+        with mock.patch.object(m, 'child_windows', return_value=controls), \
+             mock.patch.object(m, 'ax_press', side_effect=lambda c: pressed.append(c) or True), \
+             mock.patch.object(m, 'find_dialog', return_value=None):
+            report = m.click_accept(dialog_entry(), process_id=4242)
+        self.assertEqual([c['hwnd'] for c in pressed], [(4242, 1, 4)])
+        self.assertEqual(report['method'], 'ax-press')
+
     def test_without_accessible_buttons_the_computed_accept_centre_is_clicked(self):
         clicks = []
         with mock.patch.object(m, 'child_windows', return_value=[]), \

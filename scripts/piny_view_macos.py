@@ -15,7 +15,8 @@ API, and CoreGraphics, which ``ctypes`` can load to synthesise a mouse event. Th
 staircase built from those two, and the report says which step was used:
 
 1. ``ax-press`` -- System Events lists the dialog's controls; a button whose title is ``Accept``
-   is pressed with the ``AXPress`` action. No geometry is involved, so nothing can land on
+   (V3.60e) or ``Continue under SFL`` (V4.12a, see ``ACCEPT_LABELS``) is pressed with the
+   ``AXPress`` action. No geometry is involved, so nothing can land on
    Decline by being a few pixels off. This needs Qt to publish its widgets to Accessibility,
    which Qt does on macOS -- but the Windows measurement found NO accessible children on this
    dialog, so this step may well find nothing here too.
@@ -50,6 +51,7 @@ from __future__ import annotations
 import ctypes
 import ctypes.util
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -79,6 +81,16 @@ _LEFT_BUTTON = 0
 _HID_TAP = 0
 _CLICK_STATE_FIELD = 1
 _RETURN_KEYCODE = 36
+
+#: Titles of the button that ACCEPTS the licence, compared after ``_label`` has removed the Qt
+#: mnemonic ``&`` and a countdown suffix. V3.60e (the release the Windows numbers were measured on)
+#: says ``Accept``. V4.12a -- read out of the macOS binary's strings, not yet seen on screen -- says
+#: ``&Continue under SFL`` (SEGGER's Friendly License, for non-commercial use), with a
+#: ``&Continue under SFL (%1s)`` variant that suggests a countdown before it can be pressed; the
+#: dispatcher's retry loop covers that. Decline and License Manager are deliberately never here.
+ACCEPT_LABELS = ('accept', 'continue under sfl')
+
+_COUNTDOWN = re.compile(r'\s*\(\s*\d+\s*s?\s*\)\s*$')
 
 #: The error text of the last ``osascript`` call that failed, for ``diagnose``.
 _LAST_ERROR = [None]
@@ -595,16 +607,21 @@ def ax_press(control):
     return ok
 
 
-def _accept_control(window):
-    """The dialog's Accept button as published to Accessibility, or None.
+def _label(text):
+    """A button title reduced to what ``ACCEPT_LABELS`` lists: no ``&``, no ``(5s)``, casefolded."""
+    return _COUNTDOWN.sub('', (text or '').replace('&', '')).strip().casefold()
 
-    Matched by title only. A button that is not called Accept is never pressed by this step, which
-    is the whole point of trying it first: the measured trap on this dialog is that the button a
-    position guess reaches is Decline.
+
+def _accept_control(window):
+    """The dialog's accepting button as published to Accessibility, or None.
+
+    Matched by title only (``ACCEPT_LABELS``). A button with any other title is never pressed by
+    this step, which is the whole point of trying it first: the measured trap on this dialog is that
+    the button a position guess reaches is Decline.
     """
     for child in child_windows(window['hwnd']):
         if 'button' in (child.get('class') or '').casefold() and \
-                (child.get('text') or '').strip().casefold() == 'accept':
+                _label(child.get('text')) in ACCEPT_LABELS:
             return child
     return None
 
