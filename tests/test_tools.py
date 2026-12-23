@@ -121,9 +121,28 @@ class FindToolTests(unittest.TestCase):
         self.assertEqual(report['source'], 'not found')
         self.assertIsNone(report['path'])
 
+def nothing_installed():
+    """Stub every search step of THIS platform, so a test sees a machine with no tools at all.
+
+    Stubbing only ``piny_tools``' own steps is not enough off Windows: Linux and macOS delegate the
+    whole lookup to their own module, which then searches the real disk. Measured on a Mac after
+    J-Link was installed: two cases here started finding /usr/local/bin/JLinkGDBServerCL.
+    """
+    import contextlib
+    stack = contextlib.ExitStack()
+    stack.enter_context(patch.object(pt, 'search_path', return_value=None))
+    stack.enter_context(patch.object(pt, 'search_install_directories', return_value=[]))
+    stack.enter_context(patch.object(pt, 'read_registry_directory', return_value=None))
+    layout = pt.inventory()
+    if layout is not None:
+        stack.enter_context(patch.object(layout, 'search_path', return_value=None))
+        stack.enter_context(patch.object(layout, 'search_install_directories', return_value=[]))
+    return stack
+
+
 class DiscoverTests(unittest.TestCase):
     def test_required_keys_depend_on_the_probe(self):
-        with patch.object(pt, 'search_path', return_value=None):
+        with nothing_installed():
             report = pt.discover({'probe': 'jlink'}, bases=[], with_registry=False)
         self.assertEqual(report['required'], ['jlink_gdb_server', 'gdb'])
         self.assertIn('jlink_gdb_server', report['missing'])
@@ -267,9 +286,7 @@ class DoctorTests(unittest.TestCase):
     def test_doctor_reports_what_is_missing_and_never_raises(self):
         with tempfile.TemporaryDirectory() as t:
             profile = self.build(t)
-            with patch.object(pt, 'search_path', return_value=None), \
-                 patch.object(pt, 'search_install_directories', return_value=[]), \
-                 patch.object(pt, 'read_registry_directory', return_value=None), \
+            with nothing_installed(), \
                  patch.object(d, 'tick_symbol_from_elf', return_value=None):
                 report = d.doctor(profile)
         self.assertFalse(report['usable'])
