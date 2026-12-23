@@ -186,13 +186,15 @@ python -X utf8 scripts\piny_debug.py --profile profiles\pinycore-f407.json --out
 | `scripts/piny_view.py` | 模态框应答的**分派层**：平台无关的轮询/武装/重试循环、`_alive`、转发给后端的窗口查找（`find_dialog`/`find_main_window`/`child_windows`） |
 | `scripts/piny_view_win32.py` | Win32 后端：`button_layout`、`post_click`、`post_enter`（陷阱，保留作记录）、`find_default_button`、`click_accept`；ctypes + user32 |
 | `scripts/piny_view_x11.py` | X11 后端：XTest → `XSendEvent` → 如实失败的阶梯，Xft 量文字宽度，无 `DISPLAY` 时返回 None 而不是崩 |
+| `scripts/piny_view_macos.py` | macOS 后端：`osascript` + System Events 读窗口与控件，按名字对 `Accept` 做 AX `AXPress` → CoreGraphics `CGEventPostToPid`（不动指针）→ `CGEventPost` HID（真指针）→ 如实失败的阶梯；`status()` 用 `AXIsProcessTrusted` 读辅助功能权限（不弹窗），`diagnose()` 把 `-25211`/`-1743`/超时翻译成去哪里授权 |
 | `profiles/pinycore.json` | H723 那块板：探针/工具链/速率 + `chip`；含 `jlink_note` 与 `jlink_speed_note`（tick 地址已不再写死，从 ELF 解析） |
 | `profiles/pinycore-f407.json` | F407 那块板：同一根 J-Link、同一台机器，只有 `chip` 和 ELF/工程路径不同（本机文件，不入库） |
 | `profiles/pinycore.example.json` | 新机器用的模板：占位路径 + 每个键的用途注释，只写 `chip` 就能表达型号，`doctor --portable` 会指出要改哪几个 |
 | `references/pinycore.md` | PinyCore 项目工具链与验证事实 |
 | `references/portability.md` | 迁移到另一台机器的完整说明：发现顺序、机器键 / 目标键 / 型号键三类、速率是测量值不是偏好、serial 不猜、错误信息、严格模式、Windows/Linux 各自的差异点、已验证/未验证边界 |
-| `tests/` | `test_debug.py`、`test_trace.py`、`test_view.py`、`test_view_x11.py`、`test_tools.py`、`test_linux.py`、`test_macos.py`、`test_chips.py`；基线 `python -X utf8 -m unittest discover -s tests -t tests` → **229 tests, OK**（本机 Windows 账户 `skipped=2`；CI 的 Windows runner `skipped=1`，因为它有创建符号链接的权限；Linux 上换一批跳过。断言看用例数与失败数，不要照抄 skipped 的数字，见未完成项 12） |
+| `tests/` | `test_debug.py`、`test_trace.py`、`test_view.py`、`test_view_x11.py`、`test_view_macos.py`、`test_tools.py`、`test_linux.py`、`test_macos.py`、`test_chips.py`；基线 `python -X utf8 -m unittest discover -s tests -t tests` → **255 tests, OK**（本机 Windows 账户 `skipped=2`；CI 的 Windows runner `skipped=1`，因为它有创建符号链接的权限；Linux 上换一批跳过。断言看用例数与失败数，不要照抄 skipped 的数字，见未完成项 12） |
 | `tests/test_macos.py` | macOS 发现层：搜索目录、J-Link 版本无关目录优先、CLI 版 GDB server 优先于 GUI 版、SystemView `.app` 包内解析、Arm `.pkg` 与 Homebrew 布局、`platform_key()` 能把 Mac 与 Linux 分开、Mac 上不搜注册表也不跑 Linux 词表 |
+| `tests/test_view_macos.py` | macOS 后端：AppleScript 输出解析、AX 按名字只按 `Accept` 绝不按 `Decline`、无可访问按钮时按计算出的 Accept 中心先投递给进程再退到真指针、量不到字宽时退到比例并如实标注、权限缺失时 `reason` 点名辅助功能；全部 `osascript`/CoreGraphics 调用打桩 |
 | `tests/test_chips.py` | 型号表自检：H723 条目对齐实板读数、F407 条目对齐固件源码、每条条目自身自洽（`core` 必须等于 CPUID 解出的核）、两个复位寄存器确实不同、解码器对未知输入返回空而不是抛异常 |
 | `artifacts/portability-doctor/`、`portability-foreign/`、`portability-write/` | 迁移验证证据：本机全绿；伪造的"从别的机器拷来的" profile（`D:/code/PinyCore`、不存在的 gdb/J-Link 路径）被从 PATH 与 `HKLM\SOFTWARE\SEGGER\J-Link` 找回并写出 4 个修正键，同时点出 `project` 目录不存在 |
 | `artifacts/identify-jlink/`、`artifacts/snapshot-jlink/` | J-Link 连通性与寄存器快照证据 |
@@ -231,7 +233,7 @@ python -X utf8 scripts\piny_debug.py --profile profiles\pinycore-f407.json --out
 ## 下一步建议
 
 1. ~~**把 F407 的 SystemView 采集弄通**~~ **已完成（2026-10-13）**：根因是采集器沿用了 SystemView 自己记住的 RTT 控制块地址，修复后 `record --profile profiles\pinycore-f407.json` 实板通过（`artifacts/f407-trace-4/`，`usable true`、零丢弃、负载求和 100.0 %）。现在**两块板的"读寄存器/读符号"和"CPU 负载"四条路径都是实板验证过的**；换板子仍然只需要 profile 里一个 `chip`，但 CPU 负载只对同一根探针、同一台机器实测过。
-2. **同步两份已安装副本**（`.dsh` 与 Codex）：型号表与 `-rttcbaddr` 修复落地后它们都落后了（仓库现在 229 个用例、多出 `scripts/piny_chips.py` 与 `tests/test_chips.py`）。按 `git ls-files` 逐文件 SHA256 对齐再跑一遍 `unittest discover`，做法见未完成项 5。
+2. **同步两份已安装副本**（`.dsh` 与 Codex）：型号表与 `-rttcbaddr` 修复落地后它们都落后了（仓库现在 255 个用例、多出 `scripts/piny_chips.py` 与 `tests/test_chips.py`）。按 `git ls-files` 逐文件 SHA256 对齐再跑一遍 `unittest discover`，做法见未完成项 5。
 3. 在固件侧改掉跟踪身份字符串（需先批准，见未完成项 3），然后两块板各跑一次基线 `record --seconds 20` 留档，作为后续优化的对照（未完成项 4 的前置）。
 4. 真正的下一步优化候选已定位（`Src/System/INS/INS.cpp:53-104` 的 ~946 Hz 轮询、单次 169 µs 且抖动仅 0.7 %）；F407 实板这一次的 `insTask` 读数是 **33.21 %**（168 MHz，与 H723 不是同一套硬件结论，不要直接相减）。**不要**在未获指示时改动 PinyCore 源码。
 5. 拿到第二台 Windows 机器（或一台 Linux 机器）时先跑 `doctor --portable`，核对 `source` 字段是否符合预期（未完成项 10、12）；Linux 机器上再补一次实板 `identify`/`record`，那样未完成项 12 才算真的收尾。

@@ -83,7 +83,7 @@ SKILL.md        agent 入口：范围、边界、运行配方、实测行为
 STATUS.md       交接文档：已验证事实、实测数值、已知缺陷、未完成项
 profiles/       pinycore.example.json 模板（本机 profile 不入库）
 scripts/        piny_debug.py（探针侧）、piny_trace.py（跟踪侧）、芯片表、工具探测与对话框后端
-tests/          229 个用例，均在临时目录或打桩下运行，不依赖板子
+tests/          255 个用例，均在临时目录或打桩下运行，不依赖板子
 tools/          仓库自检与发布辅助
 references/     pinycore.md（项目事实）、portability.md（迁移指南）
 ```

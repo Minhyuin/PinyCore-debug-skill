@@ -63,7 +63,7 @@ class _FakeView:
 #: no dialog handling to offer, so there would be nothing to drive.
 @unittest.skipUnless(v.available(),
                      'no dialog backend in this session (needs user32 on Windows, an X display on '
-                     'Linux), so accept_license can only report and never act')
+                     'Linux, osascript on macOS), so accept_license can only report and never act')
 class LicenseDialogTests(unittest.TestCase):
     def test_absent_dialog_is_not_an_error(self):
         fake = _FakeView(dialog_calls=0)
@@ -336,6 +336,13 @@ class MessageBoxTests(unittest.TestCase):
                 patched.enter_context(mock.patch.object(backend, '_libraries',
                                                         return_value=(mock.Mock(), None)))
                 patched.enter_context(mock.patch.object(backend, '_display', return_value=1))
+            if hasattr(backend, '_run_script'):
+                # The macOS backend reads every window and control through one osascript call.
+                # A script that succeeds and prints nothing is a desktop with nothing on it, so
+                # the enumeration really runs and nothing real is asked.
+                names.append('_run_script')
+                patched.enter_context(mock.patch.object(backend, '_run_script',
+                                                        return_value=(True, '', '')))
             self.assertTrue(names, backend.__name__ + ' has no child primitive this case can pin')
             with patched:
                 # Only the X11 module connects through `_display`, and only the win32 module has a
@@ -344,6 +351,13 @@ class MessageBoxTests(unittest.TestCase):
                 if '_display' in names:
                     self.assertEqual(backend._display(), 1,
                                      'the connection stand-in is not in effect')
+                elif '_run_script' in names:
+                    self.assertEqual(backend._run_script('x'), (True, '', ''),
+                                     'the script stand-in is not in effect')
+                    # A real handle, so the enumeration reaches the (stubbed) script instead of
+                    # stopping at the handle check.
+                    self.assertEqual(backend.child_windows((4242, 1)), [],
+                                     'the backend still answers from a stand-in nobody owns')
                 else:
                     self.assertIsInstance(backend._user32(), mock.Mock,
                                           'the library stand-in is not in effect')
