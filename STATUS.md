@@ -174,7 +174,7 @@ python -X utf8 scripts\piny_debug.py --profile profiles\pinycore-f407.json --out
 | `.gitignore` | 忽略 `artifacts/`、`profiles/pinycore.json`（本机配置，永不入库）、缓存 |
 | `.github/` | `workflows/{ci,release,labeler}.yml`、`labeler.yml`、`release.yml`（changelog 分类）、PR 与 issue 模板 |
 | `tools/check_repo.py` | 防文档腐烂闸门：包内文件与文档互指、子命令归属、示例 profile 合法性、真实 profile 未被跟踪、四份文档的测试基线与实跑一致、`--tag` 与 `__version__` 一致 |
-| `tools/check_workflows.py` | 工作流文件合规（不用 PyYAML）：必需文件、顶层键、`uses:` 必须钉版本、禁用 `pull_request_target` |
+| `tools/check_workflows.py` | 工作流文件合规（不用 PyYAML）：必需文件、顶层键、`uses:` 必须钉版本、禁用 `pull_request_target`；`.github/` 下所有 YAML 不得在同一映射里重复 key（js-yaml 即 actions/labeler 会直接拒绝，GitHub 与 PyYAML 却静默取后者） |
 | `tools/smoke_doctor.py` | 只用示例/占位 profile 走一遍 `doctor`，断言"每个必需工具要么被解析出来、要么被点名成问题" |
 | `tools/release_notes.py` | 按 conventional commit 类型生成中英双语发布说明，测试数字从文档读而不是重写一遍 |
 | `scripts/piny_debug.py` | 命令 `doctor` / `license-check` / `identify` / `registers` / `flash` / `capture`；类 `OpenOCD`、`JLinkGDBServer`、`GDB`、`ProbeSession`、`ProbeLock`；工具解析 `tool_path`/`symbol_from_elf`；芯片相关取值统一走 `target_facts`（profile → 型号表，未知即报出而不是编造） |
@@ -192,8 +192,9 @@ python -X utf8 scripts\piny_debug.py --profile profiles\pinycore-f407.json --out
 | `profiles/pinycore.example.json` | 新机器用的模板：占位路径 + 每个键的用途注释，只写 `chip` 就能表达型号，`doctor --portable` 会指出要改哪几个 |
 | `references/pinycore.md` | PinyCore 项目工具链与验证事实 |
 | `references/portability.md` | 迁移到另一台机器的完整说明：发现顺序、机器键 / 目标键 / 型号键三类、速率是测量值不是偏好、serial 不猜、错误信息、严格模式、Windows/Linux 各自的差异点、已验证/未验证边界 |
-| `tests/` | `test_debug.py`、`test_trace.py`、`test_view.py`、`test_view_x11.py`、`test_view_macos.py`、`test_tools.py`、`test_linux.py`、`test_macos.py`、`test_chips.py`；基线 `python -X utf8 -m unittest discover -s tests -t tests` → **259 tests, OK**（本机 Windows 账户 `skipped=2`；CI 的 Windows runner `skipped=1`，因为它有创建符号链接的权限；Linux 上换一批跳过。断言看用例数与失败数，不要照抄 skipped 的数字，见未完成项 12） |
+| `tests/` | `test_debug.py`、`test_trace.py`、`test_view.py`、`test_view_x11.py`、`test_view_macos.py`、`test_tools.py`、`test_linux.py`、`test_macos.py`、`test_chips.py`、`test_check_workflows.py`；基线 `python -X utf8 -m unittest discover -s tests -t tests` → **273 tests, OK**（本机 Windows 账户 `skipped=2`；CI 的 Windows runner `skipped=1`，因为它有创建符号链接的权限；Linux 上换一批跳过。断言看用例数与失败数，不要照抄 skipped 的数字，见未完成项 12） |
 | `tests/test_macos.py` | macOS 发现层：搜索目录、J-Link 版本无关目录优先、CLI 版 GDB server 优先于 GUI 版、SystemView `.app` 包内解析、Arm `.pkg` 与 Homebrew 布局、`platform_key()` 能把 Mac 与 Linux 分开、Mac 上不搜注册表也不跑 Linux 词表 |
+| `tests/test_check_workflows.py` | `check_workflows.py` 的重复 key 扫描：`labeler.yml` 双 `documentation:` 的回归、兄弟列表项与不同层级的同名 key 不算重复、`run:` 块标量的内容与跨行 flow 序列不当成 key、引号与裸写的同名 key 相撞、`.github/` 现有文件全部干净 |
 | `tests/test_view_macos.py` | macOS 后端：AppleScript 输出解析、AX 按名字只按 `Accept` 绝不按 `Decline`、无可访问按钮时按计算出的 Accept 中心先投递给进程再退到真指针、量不到字宽时退到比例并如实标注、权限缺失时 `reason` 点名辅助功能；全部 `osascript`/CoreGraphics 调用打桩 |
 | `tests/test_chips.py` | 型号表自检：H723 条目对齐实板读数、F407 条目对齐固件源码、每条条目自身自洽（`core` 必须等于 CPUID 解出的核）、两个复位寄存器确实不同、解码器对未知输入返回空而不是抛异常 |
 | `artifacts/portability-doctor/`、`portability-foreign/`、`portability-write/` | 迁移验证证据：本机全绿；伪造的"从别的机器拷来的" profile（`D:/code/PinyCore`、不存在的 gdb/J-Link 路径）被从 PATH 与 `HKLM\SOFTWARE\SEGGER\J-Link` 找回并写出 4 个修正键，同时点出 `project` 目录不存在 |
@@ -238,7 +239,7 @@ python -X utf8 scripts\piny_debug.py --profile profiles\pinycore-f407.json --out
 ## 下一步建议
 
 1. ~~**把 F407 的 SystemView 采集弄通**~~ **已完成（2026-10-13）**：根因是采集器沿用了 SystemView 自己记住的 RTT 控制块地址，修复后 `record --profile profiles\pinycore-f407.json` 实板通过（`artifacts/f407-trace-4/`，`usable true`、零丢弃、负载求和 100.0 %）。现在**两块板的"读寄存器/读符号"和"CPU 负载"四条路径都是实板验证过的**；换板子仍然只需要 profile 里一个 `chip`，但 CPU 负载只对同一根探针、同一台机器实测过。
-2. **同步两份已安装副本**（`.dsh` 与 Codex）：型号表与 `-rttcbaddr` 修复落地后它们都落后了（仓库现在 259 个用例、多出 `scripts/piny_chips.py` 与 `tests/test_chips.py`）。按 `git ls-files` 逐文件 SHA256 对齐再跑一遍 `unittest discover`，做法见未完成项 5。
+2. **同步两份已安装副本**（`.dsh` 与 Codex）：型号表与 `-rttcbaddr` 修复落地后它们都落后了（仓库现在 273 个用例、多出 `scripts/piny_chips.py` 与 `tests/test_chips.py`）。按 `git ls-files` 逐文件 SHA256 对齐再跑一遍 `unittest discover`，做法见未完成项 5。
 3. 在固件侧改掉跟踪身份字符串（需先批准，见未完成项 3），然后两块板各跑一次基线 `record --seconds 20` 留档，作为后续优化的对照（未完成项 4 的前置）。
 4. 真正的下一步优化候选已定位（`Src/System/INS/INS.cpp:53-104` 的 ~946 Hz 轮询、单次 169 µs 且抖动仅 0.7 %）；F407 实板这一次的 `insTask` 读数是 **33.21 %**（168 MHz，与 H723 不是同一套硬件结论，不要直接相减）。**不要**在未获指示时改动 PinyCore 源码。
 5. 拿到第二台 Windows 机器（或一台 Linux 机器）时先跑 `doctor --portable`，核对 `source` 字段是否符合预期（未完成项 10、12）；Linux 机器上再补一次实板 `identify`/`record`，那样未完成项 12 才算真的收尾。

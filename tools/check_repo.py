@@ -48,6 +48,7 @@ PACKAGE_FILES = (
     'scripts/piny_view_win32.py',
     'scripts/piny_view_x11.py',
     'scripts/piny_view_macos.py',
+    'tests/test_check_workflows.py',
     'tests/test_chips.py',
     'tests/test_debug.py',
     'tests/test_linux.py',
