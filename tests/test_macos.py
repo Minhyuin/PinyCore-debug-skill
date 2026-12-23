@@ -176,6 +176,29 @@ class DispatchTests(unittest.TestCase):
         self.assertNotIn('registry', report['tools']['gdb']['searched'])
 
 
+class SystemViewSampleTests(unittest.TestCase):
+    def test_the_sample_beside_the_bundle_is_found_on_macos(self):
+        # Measured on SystemView V4.12a for macOS: Sample/ is a sibling of SystemView.app, not of
+        # the program inside it, so the Windows rule ("beside the executable") misses it.
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t) / 'SystemView_V412a'
+            program = touch(root / 'SystemView.app' / 'Contents' / 'MacOS' / 'SystemView')
+            sample = touch(root / 'Sample' / 'OS_IP_WebServer.SVDat', mode=0o644)
+            self.assertEqual(d.systemview_sample(program), sample)
+
+    def test_the_sample_beside_the_executable_still_wins_elsewhere(self):
+        with tempfile.TemporaryDirectory() as t:
+            program = touch(Path(t) / 'SystemView.exe')
+            sample = touch(Path(t) / 'Sample' / 'OS_IP_WebServer.SVDat', mode=0o644)
+            self.assertEqual(d.systemview_sample(program), sample)
+
+    def test_a_missing_sample_names_the_conventional_place(self):
+        with tempfile.TemporaryDirectory() as t:
+            program = touch(Path(t) / 'X.app' / 'Contents' / 'MacOS' / 'SystemView')
+            self.assertEqual(d.systemview_sample(program),
+                             program.parent / 'Sample' / 'OS_IP_WebServer.SVDat')
+
+
 class DoctorTests(unittest.TestCase):
     def profile(self, directory):
         payload = {'name': 'mac', 'project': directory, 'elf': 'build/app.elf', 'probe': 'jlink',
