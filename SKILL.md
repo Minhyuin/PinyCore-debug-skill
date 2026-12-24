@@ -202,11 +202,12 @@ python $tool doctor --profile profiles\my-rig.json --write-profile profiles\my-r
 - 严格模式：`load_profile(..., discover_tools=False)`（或直接不给 `_tools`）只用 profile 原值，便于复现问题或在受控机器上定位。
 - `doctor` 是**唯一会写文件**的命令，写的前提是你点名 `--write-profile`；但它和其它命令一样会在自己的工作目录下建一个本次运行的 `artifacts/<时间戳>/` 目录（即使什么都没做）。如果你把技能装在被版本管理的目录里，记得忽略该目录。
 - **macOS**：`os.name` 在 Mac 上也是 `posix`，所以按 `sys.platform` 区分（`piny_tools.platform_key()` 返回 `darwin`），发现层在 `piny_macos.py`：`/Applications/SEGGER/JLink*`（版本无关目录优先）、`SystemView*/SystemView.app/Contents/MacOS/SystemView`（profile 写 `.app` 包也会解析到包内程序）、Arm 的 `/Applications/ArmGNUToolchain/<版本>/arm-none-eabi/bin`、Homebrew 的 `/opt/homebrew/bin`（Apple Silicon）与 `/usr/local/bin`（Intel）；可执行文件名与 Linux 相同（`JLinkGDBServerCLExe`）。模态框后端要求在「系统设置 > 隐私与安全性 > 辅助功能」里允许运行脚本的终端/IDE，`doctor` 用 `AXIsProcessTrusted` 读这个状态（不弹窗、不跑脚本），缺权限时在 `problems[]` 里写明去哪里打开；第一次自动应答还会弹一次"允许控制 System Events"的自动化授权。
-- **macOS 实测**（2026-12-24，Apple Silicon、macOS 27.2、J-Link V9 + 软件 V10.16、SystemView V4.12a、STM32H723VG）：`doctor`、`identify`、`registers`、`flash`、`record` 都在实板上跑过；还没有录到过质量合格的跟踪，所以 `compare` 只验证了会拒绝不合格数据。与 Windows/V3.60e 的差别：
+- **macOS 实测**（2026-12-24，Apple Silicon、macOS 27.2、J-Link V9 + 软件 V10.16、SystemView V4.12a、STM32H723VG）：`doctor`、`identify`、`registers`、`flash`、`record`、`compare` 都在实板上跑过，录到了零溢出、负载合计 100 % 的跟踪。与 Windows/V3.60e 的差别：
   - **许可框每次启动都有 120 s 倒计时**，期间 `Continue under SFL` 是灰的；脚本等它走完，不绕过，所以一次 `record` 至少 2 分半钟。Qt 不把按钮暴露给辅助功能，按名字按不了；`CGEventPostToPid` 也没有效果，真正生效的是移动真实指针点击（`cg-hid`），点击前会确认该位置最前面的窗口属于 SystemView，否则不点。许可框必须留在当前桌面上：切到别的桌面或全屏应用时它不可见，`record` 会报“not on screen”并失败，不会误报已接受。
   - **V4 的 `record` 只启动一次**：命令行直接链上 `-record <ms> -save … -export-contexts … -export … -quit`，不用控制端口。经控制端口发 `-save` 会弹出系统的保存面板并卡住。V3 仍走控制端口。
   - 丢事件时会弹一个没有标题的提示框，按尺寸识别并关闭；保存面板和不认识的窗口一律不点。
-  - **J-Link V9 的瓶颈是探针读 RTT 的吞吐，约 356 KB/s**，12 MHz 与 24 MHz 一样。记录全部 FreeRTOS API 事件的固件会大量丢事件（`context_load_sum` 只有 11.7 %），质量门会拦下；提高速率没用，要在固件里减少 API 事件。
+  - **J-Link V9 的瓶颈是探针读 RTT 的吞吐，约 356 KB/s**，12 MHz 与 24 MHz 一样。记录全部 FreeRTOS API 事件的固件会大量丢事件（`context_load_sum` 只有 11.7 %），质量门会拦下；提高速率没用，要在固件里减少 API 事件：把 `SEGGER_SYSVIEW_FreeRTOS.h` 的 `traceENTER_*`/`traceRETURN_*` 定义为空，任务切换和中断事件还在，负载照样完整（实测 10 s 约 0.9 MB、零溢出）。这些宏不录制时也占 CPU，去掉后的占用不能与带宏的固件直接比较。
+  - **普通窗口盖住 SystemView 不影响录制和导出**（实测）。点许可框那一下仍要它露出来；另一个桌面、全屏应用和锁屏没有测过。
   - GDB server 带 `-nogui` 时，J-Link 软件若带有更新的探针固件会不经询问直接升级（SEGGER 发布说明）。V9 在 V10.16 里没有可用的新固件，不受影响；用 V11/V12 前先确认是否允许升级。
 - **Linux 上尚未实测的部分**：`doctor` 的 Linux 发现逻辑与 X11 后端有单元测试，CI 还会在 Xvfb 里断言 `libX11`/`libXtst`/`libXft` 真的加载、选中的确实是 X11 后端；但 X11 的按钮位置比例（0.80/0.90）是从 Windows 实测值挪过来的假设，且没有在 Linux 主机上驱动过探针或采过跟踪。第一次在 Linux 上跑，先 `doctor --portable` 核对 `source`，再 `identify`。
 
