@@ -45,7 +45,8 @@ SYSTEMVIEW_INI = Path.home()/'AppData'/'Roaming'/'SEGGER'/'SEGGER SystemView.ini
 
 which is correct on any Windows installation because it starts from `Path.home()`. On Linux and
 macOS that file does not exist, so the `LoadDataOnStart` guard described in SKILL.md is skipped
-there; where SystemView keeps its settings on those platforms has not been measured. Every other
+there. SystemView V4.12a on macOS keeps its settings in `~/Library/Preferences/`
+`com.segger.SystemView.V412a.plist`, which the scripts leave alone. Every other
 path is read out of the profile named by `--profile`. So the machine-specific surface is exactly
 one file: `profiles/<rig>.json`.
 
@@ -182,7 +183,7 @@ machine actually has; a missing tool is reported, not invented.
 
 ## What has and has not been verified
 
-- Verified: the whole test suite (273 tests) runs against temporary directories
+- Verified: the whole test suite (302 tests) runs against temporary directories
   and patched probes on every platform, so it exercises the discovery logic without depending on
   what this machine has installed. The skipped count is a machine fact, not a constant: a plain
   Windows account skips 2 (no symlink privilege, no X display), the CI Windows runner skips 1, and
@@ -218,15 +219,12 @@ machine actually has; a missing tool is reported, not invented.
   survey; the Linux bases are written the same way; and no Linux host has yet flashed this board or
   captured a trace. The X11 dialog geometry reuses the Windows-measured 0.80/0.90 fractions, which
   is why `click_accept` has a child-centre fallback and reports `where: fraction|child`.
-- **Not verified on macOS: any real install or dialog.** The macOS directories are written from the
-  vendors' installers and Homebrew's layout; the only Mac this ran on (Apple Silicon, macOS 27.2)
-  had none of the tools installed, so `doctor --portable` there could only report all four as
-  missing. Nobody has yet answered a real SystemView dialog on a Mac: its title, whether Qt
-  publishes the buttons to Accessibility, and the macOS button metrics are assumptions. Whether
-  SystemView's macOS build accepts the same command line (`-start`/`-stop`/`-save` over its control
-  port) and where it keeps its settings file are also unmeasured. On the
-  first new machine, run `doctor --portable` and check the `source` of each entry before trusting
-  it, then `identify` before anything else.
+- Verified on a Mac (2026-12-24, Apple Silicon, macOS 27.2, J-Link V9 with software V10.16,
+  SystemView V4.12a, STM32H723VG): `doctor`, `identify`, `registers`, `flash` and `record` against a
+  real board. No trace there has passed the quality gate yet, so `compare` has only refused one. SystemView V4 publishes no buttons to Accessibility and ignores clicks posted
+  to its process, so its licence dialog is answered with the real pointer after its 120 s countdown.
+  SKILL.md lists the differences from V3.60e. Not verified there: V3 on a Mac, Intel Macs, and
+  probes newer than a V9.
 
 ## One wart, stated so it is not a surprise
 
