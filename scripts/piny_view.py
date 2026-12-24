@@ -36,6 +36,7 @@ import ctypes
 import ctypes.wintypes
 import os
 import subprocess
+import re
 import sys
 import time
 
@@ -89,6 +90,17 @@ BUTTON_FONT_PX = 9
 #: every `RETRY_INTERVAL_S` while the dialog is up, so arriving early costs one retry rather
 #: than the run. Lowering it on a real machine is a measurement, not a guess to copy from here.
 ARM_SECONDS = {'nt': DIALOG_ARM_S, 'posix': 4.0, 'darwin': 4.0}
+#: SystemView V4 keeps "Continue under SFL (120s)" disabled for a two-minute countdown on every
+#: launch without a registered key (measured on V4.12a, macOS). The countdown is waited out, never
+#: shortened; the extra second is for the button to become enabled.
+V4_COUNTDOWN_S = 121.0
+_VERSION = re.compile(r'SystemView\s+V(\d+)\.', re.I)
+
+
+def countdown_seconds(title):
+    """How long the accepting button of a dialog with this title stays disabled."""
+    match = _VERSION.search(title or '')
+    return V4_COUNTDOWN_S if match and int(match.group(1)) >= 4 else 0.0
 
 #: Backend module per platform, most capable first. Resolved at call time rather than imported
 #: at module level: a Windows-only backend imported here would make this file unimportable on
@@ -514,17 +526,31 @@ def accept_license(process_id=None, timeout=30.0, auto_accept=True, poll=0.25, f
     report['rect'] = list(dialog['rect'])
     if not auto_accept:
         report['note'] = 'auto-accept disabled; answer the dialog in the GUI'
-    armed_at = time.monotonic() + arm_seconds
+    # `timeout` bounds the wait for the dialog and, after that, for the answer; the countdown is
+    # the dialog's own and comes on top, or a V4 dialog could never be answered within 30 s.
+    countdown = countdown_seconds(dialog['title'])
+    report['countdown_seconds'] = countdown
+    armed_at = time.monotonic() + max(arm_seconds, countdown)
+    end = start + timeout + countdown
     next_press = 0.0
-    while time.monotonic() - start < timeout:
+    hidden = False
+    while time.monotonic() < end:
         current = find_dialog(process_id)
         if current is None:
             if process_id is not None and not _alive(process_id):
                 report['note'] = ('the license dialog vanished but SystemView exited; the modal '
                                   'was DECLINED, not accepted (posting Return does this)')
                 break
+            if countdown and not report['clicks'] and find_main_window(process_id) is None:
+                # Nobody can have pressed a button that is still disabled, and nothing was pressed
+                # here: the dialog is only out of sight. MEASURED on macOS: switching to another
+                # Space hid it, and that was reported as an accepted licence.
+                hidden = True
+                time.sleep(poll)
+                continue
             report['answered'] = True
             break
+        hidden = False
         now = time.monotonic()
         if auto_accept and now >= armed_at and now >= next_press:
             click = click_accept(current, fraction or ACCEPT_FRACTION, process_id)
@@ -538,7 +564,8 @@ def accept_license(process_id=None, timeout=30.0, auto_accept=True, poll=0.25, f
         report['note'] = 'license dialog accepted after %d press(es)' % len(report['clicks'])
     else:
         report['note'] = ((report['note'] + '; ') if report['note'] else '') + \
-            'license dialog still present after timeout'
+            ('license dialog not on screen (another Space or a full-screen app hides it)'
+             if hidden else 'license dialog still present after timeout')
     if main_window_timeout > 0 and report['answered']:
         window = find_main_window(process_id, timeout=main_window_timeout)
         if window is None:
