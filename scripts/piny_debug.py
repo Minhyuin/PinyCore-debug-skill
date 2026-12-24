@@ -560,6 +560,12 @@ def load_profile(path,discover_tools=True):
         for key,report in piny_tools.discover(p)['tools'].items():
             if report['exists']:
                 p['_tools'][key]={'path':report['path'],'source':report['source']}
+        # `discover` leaves an optional tool out when the profile does not name it, so that
+        # `doctor` does not report it as missing. `record` and `analyze` still need it.
+        if not p.get('systemview'):
+            report=piny_tools.find_tool('systemview')
+            if report['exists']:
+                p['_tools']['systemview']={'path':report['path'],'source':report['source']}
     return p
 
 
@@ -597,7 +603,8 @@ def discover_tool_for_message(key):
         return None
 
 
-def snapshot(p,out,symbols=(),memory=None,allow_peripheral=False,driver=None,device=None,speed_khz=None):
+def snapshot(p,out,symbols=(),memory=None,allow_peripheral=False,driver=None,device=None,speed_khz=None,
+             leave_halted=False):
     for symbol in symbols:safe_symbol(symbol)
     if memory:validate_memory(*memory,allow_peripheral)
     result={'elf':elf_identity(p['_elf']),'elf_verified':False,'probe':driver or p.get('probe') or 'openocd'}
@@ -632,9 +639,19 @@ def snapshot(p,out,symbols=(),memory=None,allow_peripheral=False,driver=None,dev
                 address,count=validate_memory(*memory,allow_peripheral)
                 result['memory']=session.gdb.command(f'-data-read-memory-bytes {address:#x} {count}')['memory']
         finally:
-            restore_target(session,initial)
-            result['final_state']=session.state()
-            if result['final_state']!=initial:raise RuntimeError('Target state restoration failed: '+str(result['final_state']))
+            if initial=='halted' and not isinstance(session.backend,OpenOCD) and not leave_halted:
+                # The J-Link attach halts the core before anything can be read, so 'halted' says
+                # nothing about the firmware. MEASURED: a running board was left stopped here.
+                result['initial_state']='unknown'
+                result['state_note']=('the J-Link attach halts the core, so whether it ran before is '
+                                      'unknown; it was resumed. Pass --leave-halted to keep it stopped.')
+                result['final_state']=session.resume_confirmed()
+                if result['final_state']!='running':
+                    raise RuntimeError('Target did not resume: '+str(result['final_state']))
+            else:
+                restore_target(session,initial)
+                result['final_state']=session.state()
+                if result['final_state']!=initial:raise RuntimeError('Target state restoration failed: '+str(result['final_state']))
     return result
 
 
@@ -671,16 +688,37 @@ def verify_flash_matches_elf(session,elf):
 
     GDB has no MI command for this -- ``-data-compare-sections`` answers ``Undefined MI
     command: data-compare-sections`` -- so the console command is used through MI. It only
-    reads the target and reports MISMATCH; unlike ``-target-download`` it never writes Flash.
+    reads the target; unlike ``-target-download`` it never writes Flash. GDB's verdict per
+    section is ``matched.`` or ``MIS-MATCHED!`` -- with the hyphen, so neither a search for
+    "MISMATCH" nor one for "matched" can tell the two apart: MEASURED, a board holding a
+    different image came back as verified. ``reported_match`` needs at least one section and
+    no mismatch.
     Returns the raw output plus the mismatching lines, so the caller decides what a mismatch
     means instead of this function deciding it.
     """
     console=[]
     session.gdb.command('-interpreter-exec console "compare-sections"',timeout=120,streams=console)
     output=''.join(console)
-    mismatched=[line.strip() for line in output.splitlines() if 'MISMATCH' in line.upper()]
+    lines=[line.strip() for line in output.splitlines()]
+    mismatched=[line for line in lines if re.search(r'MIS-?MATCH',line,re.I)]
+    matched=[line for line in lines if re.search(r':\s*matched\b',line,re.I)]
     return {'command':'compare-sections','output':output,'mismatched':mismatched,
-            'reported_match':'matched' in output.lower()}
+            'reported_match':bool(matched) and not mismatched}
+
+
+def vector_table_matches_elf(session):
+    """Does the target hold the profile's ELF? True, False, or None when GDB cannot tell.
+
+    Compares only ``.isr_vector``: 700 bytes that change whenever a handler moves, which is
+    cheap enough for ``identify`` and enough to know that symbols of this ELF point at
+    unrelated memory. It is not the full comparison that `flash` and `registers --symbol` do.
+    """
+    console=[]
+    try:session.gdb.command('-interpreter-exec console "compare-sections .isr_vector"',timeout=30,streams=console)
+    except (AttributeError,RuntimeError,TimeoutError):return None
+    output=''.join(console)
+    if re.search(r'MIS-?MATCH',output,re.I):return False
+    return True if re.search(r':\s*matched\b',output,re.I) else None
 
 
 def load_image(session,elf):
@@ -1055,9 +1093,10 @@ DHCSR=0xe000edf0
 #: armed, which a debugger can leave behind and mistake for a target fault.
 DEMCR=0xe000edfc
 #: Bits of DHCSR that describe the debug state rather than the core's own operation.
-_DHCSR_BITS=((0,'C_DEBUGEN'),(1,'C_HALT'),(2,'C_STEP'),(3,'C_MASKINTS'),(17,'S_HALT'),
-             (24,'S_RESET_ST'),(25,'S_RETIRE_ST'),(26,'S_LOCKUP'),(27,'S_SLEEP'),(28,'S_LOCKUP_EXT'),
-             (29,'S_EXIT'),(30,'S_HALT_EXT'))
+#: Positions from CMSIS core_cm7.h / core_cm4.h (CoreDebug_DHCSR_*_Pos).
+_DHCSR_BITS=((0,'C_DEBUGEN'),(1,'C_HALT'),(2,'C_STEP'),(3,'C_MASKINTS'),(5,'C_SNAPSTALL'),
+             (16,'S_REGRDY'),(17,'S_HALT'),(18,'S_SLEEP'),(19,'S_LOCKUP'),(24,'S_RETIRE_ST'),
+             (25,'S_RESET_ST'))
 #: Gap between the two DHCSR reads used to check the core is really executing instructions.
 RETIRE_PROBE_SECONDS=0.25
 #: How long the RTOS tick is watched when deciding whether the firmware really executes. The
@@ -1104,8 +1143,8 @@ def decode_dhcsr(raw):
     """Human-readable view of DHCSR: which debug controls are set and why the core stopped."""
     return {'raw':hex(raw),'bits':{name:bool(raw>>shift&1) for shift,name in _DHCSR_BITS},
             'c_debugen':bool(raw&1),'c_halt':bool(raw>>1&1),'c_step':bool(raw>>2&1),
-            's_halt':bool(raw>>17&1),'s_reset_st':bool(raw>>24&1),'s_retire_st':bool(raw>>25&1),
-            's_lockup':bool(raw>>26&1),'s_sleep':bool(raw>>27&1)}
+            's_halt':bool(raw>>17&1),'s_sleep':bool(raw>>18&1),'s_lockup':bool(raw>>19&1),
+            's_retire_st':bool(raw>>24&1),'s_reset_st':bool(raw>>25&1)}
 
 
 def interpret_retire_probe(first_s_retire_st,second):
@@ -1199,7 +1238,17 @@ def identify(p,out,adapter_khz=None,resume_if_halted=None,read_reset_cause=False
         # which `--leave-halted` suppresses.
         # A tick address in the profile is honoured, but it is no longer REQUIRED: the address
         # is a property of the image, so it is resolved from the ELF when the profile omits it.
-        tick_symbol=p.get('freertos_tick_symbol') or tick_symbol_from_elf(p)
+        # An ELF that is not the image in Flash gives addresses of unrelated memory. MEASURED:
+        # with another firmware on the board, `identify` watched a dead address and reported
+        # that the core "really is stopped" and that its clock was 275 MHz; both were wrong.
+        elf_matches=None if is_openocd else vector_table_matches_elf(session)
+        result['elf_matches_flash']=elf_matches
+        use_elf=elf_matches is not False
+        if not use_elf:
+            result['notes'].append('the image in Flash is not the ELF of this profile (.isr_vector '
+                                   'differs), so no address was taken from that ELF: liveness and '
+                                   'SystemCoreClock are not checked')
+        tick_symbol=p.get('freertos_tick_symbol') or (tick_symbol_from_elf(p) if use_elf else None)
         if tick_symbol and not p.get('freertos_tick_symbol'):
             result['notes'].append('xTickCount resolved from the ELF at '+tick_symbol+
                                    ' (no freertos_tick_symbol in the profile)')
@@ -1222,8 +1271,16 @@ def identify(p,out,adapter_khz=None,resume_if_halted=None,read_reset_cause=False
                     result['state_at_exit']=session.resume_confirmed()
                     result['notes'].append('resumed on request a core that was already halted')
                 else:
-                    result['notes'].append('the core was left stopped and no register was written. '
-                                           'Pass --resume-if-halted to start it.')
+                    result['notes'].append('the check itself told the core to run (that is how it reads '
+                                           'the tick), so it is executing code that is not the '
+                                           'scheduler: a fault handler, an assert, or a boot that '
+                                           'has not reached it')
+        elif state=='halted' and not is_openocd and not tick_symbol and resume_if_halted is None:
+            # The J-Link attach halts the core. Leaving it so would stop a firmware that ran.
+            result['liveness']={'checked':False,'reason':'no usable tick address for the image in Flash'}
+            result['state_at_exit']=session.resume_confirmed()
+            result['notes'].append('the J-Link attach halts the core and cannot tell whether it ran before; '
+                                   'it was resumed. Pass --leave-halted to keep it stopped.')
         address=facts['idcode_address']
         raw=session.read_u32(address)
         result['idcode_address']=hex(address)
@@ -1266,7 +1323,7 @@ def identify(p,out,adapter_khz=None,resume_if_halted=None,read_reset_cause=False
         # capture, it rescales every CPU load inside one, so it is worth one read-only word:
         # `SystemCoreClock` is a global in the image, so it is resolved from the ELF the same
         # way the tick is, and a profile that states the address still wins.
-        clock_symbol=p.get('system_core_clock_symbol') or symbol_from_elf(p,'SystemCoreClock')
+        clock_symbol=p.get('system_core_clock_symbol') or (symbol_from_elf(p,'SystemCoreClock') if use_elf else None)
         if clock_symbol:
             clock=session.read_u32(int(clock_symbol,0))
             entry={'symbol':'SystemCoreClock','address':clock_symbol,'value_hz':clock,
@@ -1285,7 +1342,7 @@ def identify(p,out,adapter_khz=None,resume_if_halted=None,read_reset_cause=False
                                        'profile declares no cycle_frequency_hz; set it to this value '
                                        'or every CPU load in a capture is scaled by the wrong clock')
             result['system_core_clock']=entry
-        elif facts['cycle_frequency_hz']:
+        elif facts['cycle_frequency_hz'] and use_elf:
             result['notes'].append('the profile declares a '+str(facts['cycle_frequency_hz'])+' Hz clock '
                                    'for SystemView but SystemCoreClock could not be resolved out of the '
                                    'ELF, so that number was not verified against the target')
@@ -1443,6 +1500,9 @@ def build_parser():
     regs.add_argument('--symbol',action='append',default=[])
     regs.add_argument('--memory',nargs=2,type=lambda x:int(x,0),metavar=('ADDRESS','BYTES'))
     regs.add_argument('--allow-peripheral-read',action='store_true')
+    regs.add_argument('--leave-halted',action='store_true',
+                      help='keep the core stopped; without it a J-Link session resumes the core its '
+                           'own attach halted')
     fl=sub.add_parser('flash',parents=[probe],help='program the ELF and leave the target running')
     fl.add_argument('--allow-flash',action='store_true',required=True)
     cap=sub.add_parser('capture');cap.add_argument('--seconds',type=float,default=5)
@@ -1470,7 +1530,7 @@ def main():
                           args.probe,args.device,args.speed_khz)
         elif args.action=='registers':
             data=snapshot(p,out,args.symbol,args.memory,args.allow_peripheral_read,
-                          args.probe,args.device,args.speed_khz)
+                          args.probe,args.device,args.speed_khz,args.leave_halted)
         elif args.action=='flash':data=flash(p,out,args.probe,args.device,args.speed_khz)
         else:
             from piny_trace import capture

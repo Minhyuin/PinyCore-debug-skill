@@ -187,7 +187,7 @@ class FlashOverJLinkTests(unittest.TestCase):
                     self.comparisons+=1
                     bad=mismatch_before if self.comparisons==1 else mismatch_after
                     if streams is not None:
-                        streams.append('Section .text: MISMATCH\n' if bad else
+                        streams.append('Section .text, range 0x80002d0 -- 0x8033cb0: MIS-MATCHED!\n' if bad else
                                        'Section .text, range 0x80002d0 -- 0x8033cb0: matched.\n')
                     return {}
                 if '-file-exec-and-symbols' in cmd:return {'status':'done'}
@@ -244,7 +244,7 @@ class FlashOverJLinkTests(unittest.TestCase):
         # comparison AFTER the write may stop the operation.
         session=self.fake_session(mismatch_before=True);session.stays_halted=False
         result=self.run_flash(session)
-        self.assertEqual(result['elf_vs_flash_before']['mismatched'],['Section .text: MISMATCH'])
+        self.assertEqual(result['elf_vs_flash_before']['mismatched'],['Section .text, range 0x80002d0 -- 0x8033cb0: MIS-MATCHED!'])
         self.assertTrue(result['flash_verified'])
     def test_a_failed_download_is_reported(self):
         session=self.fake_session(download_error=True)
@@ -458,7 +458,7 @@ class SnapshotFlowTests(unittest.TestCase):
                     # The console text arrives as MI stream records, never in the result record:
                     # this is what `-interpreter-exec console "compare-sections"` really replies.
                     text='Section .text, range 0x80002d0 -- 0x8033cb0: matched.\n'
-                    if fail_compare:text='Section .text, range 0x80002d0 -- 0x8033cb0: MISMATCH.\n'
+                    if fail_compare:text='Section .text, range 0x80002d0 -- 0x8033cb0: MIS-MATCHED!\n'
                     if streams is not None:streams.append(text)
                     return {}
                 return {'memory':[{'contents':'00'*24}]}
@@ -724,38 +724,168 @@ class IdentifyTests(unittest.TestCase):
                 d.identify(profile,Path('.'))
         self.assertEqual(o.calls,[])
     def test_dhcsr_decoding_names_the_stop_reason(self):
-        locked=d.decode_dhcsr(0x04000001)
+        locked=d.decode_dhcsr(0x00080001)
         self.assertTrue(locked['c_debugen']);self.assertFalse(locked['c_halt'])
         self.assertTrue(locked['s_lockup']);self.assertFalse(locked['s_halt'])
     def test_identify_reports_an_inconclusive_retire_probe_without_halting(self):
         # Regression: the probe used to answer False here, i.e. it claimed the firmware was not
         # running purely because this adapter never sets S_RETIRE_ST.
-        o,r=self.run_identify(dhcsr=0x01000001)
+        o,r=self.run_identify(dhcsr=0x00010001)
         self.assertIsNone(r['cpu_executing'])
         self.assertTrue(any('inconclusive' in n for n in r['notes']))
         self.assertFalse(r['halt_issued'])
         self.assertEqual(r['state_at_exit'],'running')
+
+class DhcsrBitTests(unittest.TestCase):
+    """Bit positions of ARMv7-M DHCSR, as CMSIS core_cm7.h states them."""
+    def test_running_core_as_read_on_the_h723_board(self):
+        # 0x01010001 is what a running STM32H723 answers on every read: debug enabled, S_REGRDY and
+        # S_RETIRE_ST. Bit 24 was once decoded as S_RESET_ST, i.e. "the core was just reset".
+        v=d.decode_dhcsr(0x01010001)
+        self.assertTrue(v['s_retire_st']);self.assertFalse(v['s_reset_st'])
+        self.assertTrue(v['bits']['S_RETIRE_ST']);self.assertTrue(v['bits']['S_REGRDY'])
+    def test_status_bits(self):
+        for bit,key in ((17,'s_halt'),(18,'s_sleep'),(19,'s_lockup'),(24,'s_retire_st'),(25,'s_reset_st')):
+            v=d.decode_dhcsr(1<<bit)
+            self.assertEqual([k for k,x in v.items() if x is True],[key],bit)
+
+class CompareSectionsTests(unittest.TestCase):
+    """GDB says "MIS-MATCHED!", with a hyphen: gdb/remote.c prints exactly that."""
+    HEAD='Section .isr_vector, range 0x8000000 -- 0x80002cc: '
+    def compare(self,text):
+        session=type('S',(),{})();session.gdb=type('G',(),{})()
+        session.gdb.command=lambda c,timeout=20,streams=None:streams.append(text) or {}
+        return d.verify_flash_matches_elf(session,'firmware.elf')
+    def test_all_sections_mismatched_is_not_a_match(self):
+        # MEASURED: this output, from a board holding a different image, was reported as
+        # mismatched=[] and reported_match=True, so every flash "verified" whatever was in it.
+        r=self.compare(self.HEAD+'MIS-MATCHED!\nwarning: One or more sections of the target image '
+                       'does not match the loaded file\n')
+        self.assertEqual(r['mismatched'],[self.HEAD+'MIS-MATCHED!'])
+        self.assertFalse(r['reported_match'])
+    def test_one_mismatch_among_matches_is_not_a_match(self):
+        r=self.compare(self.HEAD+'matched.\n'+self.HEAD.replace('.isr_vector','.text')+'MIS-MATCHED!\n')
+        self.assertEqual(len(r['mismatched']),1);self.assertFalse(r['reported_match'])
+    def test_all_matched(self):
+        r=self.compare(self.HEAD+'matched.\n')
+        self.assertEqual(r['mismatched'],[]);self.assertTrue(r['reported_match'])
+
+class IdentifyOverJLinkTests(unittest.TestCase):
+    """A J-Link attach halts the core; what identify may conclude depends on whose image is in Flash."""
+    TICK=0x2000bd14;CLOCK=0x20000008
+    def run_identify(self,vector_table,tick_runs=True,**kw):
+        test=self
+        class Gdb:
+            def __init__(self):self.calls=[]
+            def command(self,cmd,timeout=20,streams=None):
+                self.calls.append(cmd)
+                if 'compare-sections .isr_vector' in cmd and streams is not None and vector_table:
+                    streams.append('Section .isr_vector, range 0x8000000 -- 0x80002cc: '+vector_table+'\n')
+                return {}
+        s=d.ProbeSession.__new__(d.ProbeSession)
+        s.profile={'freertos_tick_symbol':None,'_elf':Path('firmware.elf')};s.out=Path('.');s.driver='jlink'
+        s.gdb=Gdb();s.opened=s.backend=object();s.halt_issued=False;s.adapter_khz=None
+        s.current='halted';s.reads=[];s.ticks=100
+        s.state=lambda:s.current
+        s.resume=lambda:setattr(s,'current','running')
+        s.resume_confirmed=lambda:(s.resume(),s.current)[1]
+        def tick(symbol=None):
+            s.reads.append(int(symbol,0));s.ticks+=1500 if tick_runs else 0;return s.ticks
+        s.tick_count=tick
+        def read(address):
+            s.reads.append(address)
+            return {0x5c001000:0x10016483,0xe000ed00:0x411fc272,0xe000edf0:0x01010001 if s.current=='running'
+                    else 0x00030003,0xe000edfc:0x01000000,test.CLOCK:550000000}[address]
+        s.read_u32=read
+        symbols={'xTickCount':hex(self.TICK),'SystemCoreClock':hex(self.CLOCK)}
+        with patch.object(d,'ProbeLock',return_value=contextlib.nullcontext()),\
+             patch.object(d,'make_session',return_value=contextlib.nullcontext(s)),\
+             patch.object(d,'symbol_from_elf',side_effect=lambda p,name:symbols.get(name)),\
+             patch.object(d.time,'sleep'):
+            return s,d.identify({'_elf':Path('firmware.elf'),'probe':'jlink','chip':'stm32h723vgtx'},Path('.'),**kw)
+    def test_the_profiles_own_image(self):
+        s,r=self.run_identify('matched.')
+        self.assertTrue(r['elf_matches_flash']);self.assertTrue(r['liveness']['running'])
+        self.assertEqual(r['state_at_entry'],'running');self.assertTrue(r['system_core_clock']['matches_profile'])
+    def test_another_image_in_flash_gives_no_verdict_from_this_elf(self):
+        # MEASURED: with other firmware on the board identify read this ELF's addresses anyway and
+        # reported "the core really is stopped" and a 275 MHz clock for a board running at 550 MHz.
+        s,r=self.run_identify('MIS-MATCHED!')
+        self.assertFalse(r['elf_matches_flash'])
+        self.assertNotIn(self.TICK,s.reads);self.assertNotIn(self.CLOCK,s.reads)
+        self.assertFalse(r['liveness']['checked']);self.assertNotIn('system_core_clock',r)
+        self.assertFalse(any('really is stopped' in n for n in r['notes']),r['notes'])
+        self.assertTrue(any('not the ELF of this profile' in n for n in r['notes']),r['notes'])
+        self.assertEqual(r['state_at_exit'],'running','the attach must not leave a foreign firmware halted')
+    def test_leave_halted_is_honoured_for_another_image(self):
+        s,r=self.run_identify('MIS-MATCHED!',resume_if_halted=False)
+        self.assertEqual(s.current,'halted')
+    def test_a_frozen_tick_is_not_described_as_an_untouched_core(self):
+        s,r=self.run_identify('matched.',tick_runs=False)
+        self.assertFalse(r['liveness']['running'])
+        self.assertFalse(any('no register was written' in n for n in r['notes']),r['notes'])
+    def test_an_unanswered_comparison_keeps_the_old_behaviour(self):
+        s,r=self.run_identify('')
+        self.assertIsNone(r['elf_matches_flash']);self.assertTrue(r['liveness']['running'])
+
+class RegistersOverJLinkTests(unittest.TestCase):
+    """The attach halts the core, so 'halted' on entry is not evidence that the firmware was stopped."""
+    def run_registers(self,resumes=True,**kw):
+        class Gdb:
+            def command(self,cmd,timeout=20,streams=None):
+                return {'register-names':['pc'],'register-values':[{'number':'0','value':'0x1'}],'memory':[]}
+        s=d.ProbeSession.__new__(d.ProbeSession)
+        s.profile={};s.driver='jlink';s.gdb=Gdb();s.opened=s.backend=object();s.halt_issued=False
+        s.current='halted';s.state=lambda:s.current;s.halt=lambda why:None
+        s.resume_confirmed=lambda:(setattr(s,'current','running' if resumes else 'halted'),s.current)[1]
+        with patch.object(d,'elf_identity',return_value={}),\
+             patch.object(d,'ProbeLock',return_value=contextlib.nullcontext()),\
+             patch.object(d,'make_session',return_value=contextlib.nullcontext(s)):
+            return s,d.snapshot({'_elf':Path('firmware.elf'),'probe':'jlink'},Path('.'),**kw)
+    def test_the_core_the_attach_halted_is_resumed(self):
+        s,r=self.run_registers()
+        self.assertEqual(s.current,'running');self.assertEqual(r['final_state'],'running')
+        self.assertEqual(r['initial_state'],'unknown');self.assertIn('--leave-halted',r['state_note'])
+    def test_leave_halted_keeps_it_stopped(self):
+        s,r=self.run_registers(leave_halted=True)
+        self.assertEqual((s.current,r['initial_state'],r['final_state']),('halted',)*3)
+    def test_a_core_that_does_not_resume_is_an_error(self):
+        with self.assertRaisesRegex(RuntimeError,'did not resume'):self.run_registers(resumes=False)
+
+class UnnamedSystemViewTests(unittest.TestCase):
+    def test_a_profile_that_names_no_systemview_uses_the_installed_one(self):
+        # MEASURED on macOS: doctor said "usable", then record failed with "no systemview was found"
+        # although /Applications/SEGGER/SystemView was there: discovery had skipped the unnamed key.
+        import piny_tools
+        with tempfile.TemporaryDirectory() as tmp:
+            exe=Path(tmp)/'SystemView';exe.write_text('')
+            profile=Path(tmp)/'p.json';profile.write_text(json.dumps({'project':tmp,'elf':'a.elf','probe':'jlink'}))
+            def find(key,configured=None,**kw):
+                return {'key':key,'path':str(exe),'source':'test','exists':key=='systemview'}
+            with patch.object(piny_tools,'discover',return_value={'tools':{}}),patch.object(piny_tools,'find_tool',side_effect=find):
+                self.assertEqual(d.tool_path(d.load_profile(profile),'systemview'),str(exe))
+            self.assertEqual(d.load_profile(profile,discover_tools=False)['_tools'],{})
 
 class RetireProbeTests(unittest.TestCase):
     """S_RETIRE_ST is the only no-halt execution signal, and it lies in both directions."""
     def check(self,second_raw,first=False):
         return d.interpret_retire_probe(first,d.decode_dhcsr(second_raw))
     def test_retired_instruction_proves_execution(self):
-        v=self.check(0x01000001|1<<25)
+        v=self.check(0x00010001|1<<24)
         self.assertTrue(v['cpu_executing']);self.assertTrue(v['usable']);self.assertIsNone(v['note'])
     def test_clear_retire_bit_is_inconclusive_not_negative(self):
-        v=self.check(0x01000001)
+        v=self.check(0x00010001)
         self.assertTrue(v['usable'],'nothing invalidates the probe, it just reached no verdict')
         self.assertIsNone(v['cpu_executing'],
                           'a clear S_RETIRE_ST must never be reported as "not executing"')
         self.assertIn('inconclusive',v['note'])
     def test_core_halted_elsewhere_makes_the_probe_meaningless(self):
-        v=self.check(0x01000001|1<<17|1<<1)
+        v=self.check(0x00010001|1<<17|1<<1)
         self.assertIsNone(v['cpu_executing']);self.assertFalse(v['usable'])
         self.assertIn('another debug session',v['note'])
     def test_probe_ignores_the_retire_bit_read_before_the_delay(self):
         # S_RETIRE_ST read-to-clear: only the second read can say anything about the interval.
-        v=d.interpret_retire_probe(True,d.decode_dhcsr(0x01000001))
+        v=d.interpret_retire_probe(True,d.decode_dhcsr(0x00010001))
         self.assertIsNone(v['cpu_executing'])
 
 class ErrorChainTests(unittest.TestCase):
