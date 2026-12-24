@@ -6,6 +6,7 @@ import csv
 import json
 import math
 from pathlib import Path
+import plistlib
 import re
 import shutil
 import socket
@@ -193,6 +194,9 @@ def systemview_export(executable,recording,out,auto_accept_license=True,timeout=
             license_report=piny_view.accept_license(proc.pid,timeout=max(5,min(30,deadline-time.monotonic())),
                                                     auto_accept=auto_accept_license,
                                                     main_window_timeout=MAIN_WINDOW_SECONDS)
+            # Everything below measures the export, so it starts counting once SystemView does.
+            deadline+=float(license_report.get('countdown_seconds') or 0)
+            started=grew_at=time.monotonic()
             log.write('license='+json.dumps(license_report)+'\n');log.flush()
             def size_stamp():
                 total=0
@@ -206,7 +210,7 @@ def systemview_export(executable,recording,out,auto_accept_license=True,timeout=
                 if stamp is None:
                     # Still importing: nothing written yet. Only give up if that state
                     # outlives a whole healthy run.
-                    if time.monotonic()-begun>EXPORT_QUIET_SECONDS:
+                    if time.monotonic()-started>EXPORT_QUIET_SECONDS:
                         stalled=True;reason='SystemView wrote no export within %gs'%EXPORT_QUIET_SECONDS
                         break
                 else:
@@ -316,6 +320,67 @@ def recorder_command(executable,device,speed_khz,rtt_address=None):
     return command
 
 
+def chains_control_options(executable):
+    """Whether this SystemView runs `-record ... -save ... -quit` straight from its command line.
+
+    V4 documents that chain (UM08027, "Command Line Control"); V3.60e executes control options
+    only inside a running instance. Only the macOS bundle is asked, because that is where the
+    chain has been measured; anything else keeps the control socket that was proven there.
+    """
+    try:
+        with (Path(executable).resolve().parent.parent/'Info.plist').open('rb') as stream:
+            version=str(plistlib.load(stream).get('CFBundleShortVersionString') or '')
+    except (OSError,ValueError,plistlib.InvalidFileException):return False
+    match=re.match(r'V?(\d+)\.',version)
+    return bool(match) and int(match[1])>=4
+
+
+def _record_chained(command,out,recording,seconds,auto_accept_license,timeout,log_path,console):
+    """Record, save, export and quit in one V4 launch. Returns (command, license_report, steps).
+
+    One launch matters twice on V4: every launch waits out a 120 s license countdown, and
+    `-save` sent over the control socket opened a native save panel on macOS and hung, while
+    the same option on the command line wrote the file and SystemView exited 0.
+    """
+    command=command+['-record',str(int(round(seconds*1000))),'-save',str(recording),
+                     '-export-contexts',str((out/'contexts.csv').resolve()),
+                     '-export',str((out/'events.csv').resolve()),'-quit']
+    steps=[];boxes=[];stop_watch=threading.Event();watcher=None;license_report=None
+    begun=time.monotonic();proc=None
+    try:
+        with console.open('wb') as stream:
+            proc=subprocess.Popen(command,cwd=str(out),stdin=subprocess.DEVNULL,
+                                  stdout=stream,stderr=subprocess.STDOUT,creationflags=HIDDEN)
+        license_report=piny_view.accept_license(proc.pid,timeout=min(30.0,timeout),
+                                               main_window_timeout=MAIN_WINDOW_SECONDS) \
+            if auto_accept_license else {'note':'auto-accept disabled','auto_accept':False}
+        steps.append({'at':round(time.monotonic()-begun,2),'step':'license','report':license_report})
+        if license_report.get('dialog_seen') and not license_report.get('answered') and auto_accept_license:
+            raise RuntimeError('the SystemView license dialog was not answered: %s; see %s'
+                               %(license_report.get('note'),log_path))
+        watcher=threading.Thread(target=_watch_message_boxes,args=(proc.pid,stop_watch,boxes),daemon=True)
+        watcher.start()
+        deadline=time.monotonic()+seconds+timeout
+        while proc.poll() is None and time.monotonic()<deadline:time.sleep(.2)
+        if proc.poll() is None:
+            raise TimeoutError('SystemView did not finish the recording within %gs of its license '
+                               'dialog; see %s'%(seconds+timeout,log_path))
+        if proc.poll()!=0:
+            raise RuntimeError('SystemView exited with code %s; see %s'%(proc.poll(),console))
+    finally:
+        stop_watch.set()
+        if watcher is not None:watcher.join(timeout=5.0)
+        if proc is not None and proc.poll() is None:stop_process(proc)
+        steps.append({'at':round(time.monotonic()-begun,2),'step':'message-boxes',
+                      'count':len(boxes),'boxes':boxes})
+        with log_path.open('a',encoding='utf-8') as log:
+            log.write('chained_command=%s\nexit_code=%s\nelapsed_seconds=%s\n'
+                      %(json.dumps(command),proc.poll() if proc is not None else None,
+                        round(time.monotonic()-begun,2)))
+            for step in steps:log.write('step='+json.dumps(step,ensure_ascii=False,default=str)+'\n')
+    return command,license_report,steps
+
+
 def _rtt_address(value):
     """Normalise an RTT control block address from a profile: int, '0x...', or None."""
     if value is None:return None
@@ -364,10 +429,28 @@ def _watch_message_boxes(process_id, stop, seen, interval=0.5):
         stop.wait(interval)
 
 
+def _recorded(recording,seconds,log_path,console,probe,device,speed_khz,
+              license_report,steps,rtt_address,restored,command):
+    """The (recording, metadata) result of a run, or an error when it left no file."""
+    if not recording.is_file() or recording.stat().st_size==0:
+        raise RuntimeError('SystemView produced no recording at %s after %.0fs; see %s'
+                           %(recording,seconds,log_path))
+    return recording,{'bytes':recording.stat().st_size,'seconds':seconds,
+                      'probe':probe or 'jlink','device':str(device),
+                      'speed_khz':speed_khz,'license':license_report,'steps':steps,
+                      'rtt_control_block':('0x%x'%rtt_address) if rtt_address is not None else None,
+                      'rtt_control_block_pinned':rtt_address is not None,
+                      'ini_restored':restored,'command':command,'log':str(log_path),
+                      'console_log':str(console),
+                      'message_boxes':[s for s in steps if s.get('step')=='message-boxes']}
+
+
 def systemview_record(executable,out,seconds,device=None,probe=None,
                       auto_accept_license=True,timeout=240.0,speed_khz=4000,
                       control_port=SYSTEMVIEW_CONTROL_PORT,rtt_control_block=None):
     """Record a live SystemView trace from the target through a J-Link probe.
+
+    V4 on macOS does all of it in one launch, see `_record_chained`. The rest is about V3:
 
     SystemView cannot start a recording from its command line: `-start`, `-stop` and
     `-save` are command line *control* options that only a running instance executes, so
@@ -416,13 +499,18 @@ def systemview_record(executable,out,seconds,device=None,probe=None,
     log_path=out/'systemview-record.log'
     with log_path.open('w',encoding='utf-8') as log:
         log.write('command='+json.dumps(command)+'\nprobe='+str(probe or 'jlink')+'\n')
+    console=out/'systemview-record-console.log'
+    if chains_control_options(executable):
+        command,license_report,steps=_record_chained(command,out,recording,seconds,auto_accept_license,
+                                                     timeout,log_path,console)
+        return _recorded(recording,seconds,log_path,console,probe,device,speed_khz,
+                         license_report,steps,rtt_address,None,command)
     backup=SYSTEMVIEW_INI.with_suffix('.ini.pinycore-record-backup')
     restored=False
     proc=None
     steps=[]
     license_report=None
     begun=time.monotonic()
-    console=out/'systemview-record-console.log'
     try:
         if SYSTEMVIEW_INI.is_file():
             backup.write_text(SYSTEMVIEW_INI.read_text(encoding='utf-8',errors='replace'),encoding='utf-8')
@@ -494,17 +582,8 @@ def systemview_record(executable,out,seconds,device=None,probe=None,
                       %(proc.poll() if proc is not None else None,round(time.monotonic()-begun,2),restored))
             for step in steps:log.write('step='+json.dumps(step,ensure_ascii=False,default=str)+'\n')
             if recording.is_file():log.write('bytes=%s\n'%recording.stat().st_size)
-    if not recording.is_file() or recording.stat().st_size==0:
-        raise RuntimeError('SystemView produced no recording at %s after %.0fs; see %s'
-                           %(recording,seconds,log_path))
-    return recording,{'bytes':recording.stat().st_size,'seconds':seconds,
-                      'probe':probe or 'jlink','device':str(device),
-                      'speed_khz':speed_khz,'license':license_report,'steps':steps,
-                      'rtt_control_block':('0x%x'%rtt_address) if rtt_address is not None else None,
-                      'rtt_control_block_pinned':rtt_address is not None,
-                      'ini_restored':restored,'command':command,'log':str(log_path),
-                      'console_log':str(console),
-                      'message_boxes':[s for s in steps if s.get('step')=='message-boxes']}
+    return _recorded(recording,seconds,log_path,console,probe,device,speed_khz,
+                     license_report,steps,rtt_address,restored,command)
 
 
 def record(p,out,seconds,auto_accept_license=True,timeout=240.0,device=None,
@@ -697,7 +776,7 @@ def main():
     args=build_parser().parse_args()
     try:
         if args.action=='analyze':
-            result=analyze(load_profile(args.profile)['systemview'],args.recording,args.output,
+            result=analyze(tool_path(load_profile(args.profile),'systemview'),args.recording,args.output,
                            not args.no_auto_accept_license,args.export_timeout,
                            args.recover_existing)
             print(json.dumps(result,ensure_ascii=False,indent=2));return 0

@@ -1,4 +1,4 @@
-import sys,tempfile,unittest,csv,os,threading
+import sys,tempfile,unittest,csv,os,plistlib,threading
 from pathlib import Path
 from unittest import mock
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'scripts'))
@@ -339,6 +339,78 @@ class RecordTests(unittest.TestCase):
             self.assertIn('jlink_device',str(caught.exception))
             self.assertFalse((Path(d)/'live.svdat').exists())
 
+
+class ChainedRecordTests(unittest.TestCase):
+    """V4 on macOS: one launch records, saves, exports and quits."""
+    def bundle(self,base,version):
+        contents=Path(base)/'SystemView.app'/'Contents';(contents/'MacOS').mkdir(parents=True)
+        with (contents/'Info.plist').open('wb') as f:plistlib.dump({'CFBundleShortVersionString':version},f)
+        return contents/'MacOS'/'SystemView'
+    def test_only_a_v4_bundle_is_driven_from_its_command_line(self):
+        for version,expected in (('V4.12a',True),('V3.60e',False),('',False)):
+            with tempfile.TemporaryDirectory() as base:
+                self.assertEqual(t.chains_control_options(self.bundle(base,version)),expected,version)
+        self.assertFalse(t.chains_control_options(Path('SystemView.exe')))
+    def run_record(self,exit_code=0,writes=True):
+        launched=[]
+        with tempfile.TemporaryDirectory() as base:
+            class Process:
+                pid=4242
+                def __init__(self,command,**k):
+                    launched.append(command)
+                    if writes:Path(command[command.index('-save')+1]).write_bytes(b'recording')
+                def poll(self):return exit_code
+            with mock.patch.object(t.subprocess,'Popen',Process),\
+                 mock.patch.object(t.piny_view,'accept_license',return_value={'answered':True}),\
+                 mock.patch.object(t.piny_view,'dismiss_message_box',return_value=None),\
+                 mock.patch.object(t,'_systemview_command',side_effect=AssertionError('no socket on V4')):
+                recording,meta=t.systemview_record(self.bundle(base,'V4.12a'),Path(base)/'out',2.5,
+                                                   device='STM32H723VG',rtt_control_block=0x20008f10)
+            self.assertTrue(recording.is_file())
+            return launched,meta,(Path(base)/'out'/'systemview-record.log').read_text()
+    def test_one_launch_does_everything_in_order(self):
+        launched,meta,log=self.run_record()
+        self.assertEqual(len(launched),1);command=launched[0]
+        self.assertEqual([a for a in command if a in ('-record','-save','-export-contexts','-export','-quit')],
+                         ['-record','-save','-export-contexts','-export','-quit'])
+        self.assertEqual(command[command.index('-record')+1],'2500')
+        self.assertEqual(command[command.index('-rttcbaddr')+1],'0x20008f10')
+        for option in ('-save','-export-contexts','-export'):
+            self.assertTrue(Path(command[command.index(option)+1]).is_absolute())
+        self.assertEqual(meta['command'],command);self.assertIn('exit_code=0',log)
+    def test_a_failed_launch_is_an_error(self):
+        with self.assertRaisesRegex(RuntimeError,'code 1'):self.run_record(exit_code=1)
+        with self.assertRaisesRegex(RuntimeError,'no recording'):self.run_record(writes=False)
+
+class ExportTimeoutTests(unittest.TestCase):
+    def run_export(self,countdown):
+        """A SystemView that lives but never writes a CSV, on a fake monotonic clock."""
+        clock=[1000.0];launches=[]
+        class Silent:
+            pid=4242
+            def __init__(self,*a,**k):launches.append(clock[0])
+            def poll(self):return None
+        def licence(*a,**k):
+            clock[0]+=countdown;return {'answered':True,'countdown_seconds':countdown}
+        with tempfile.TemporaryDirectory() as tmp:
+            recording=Path(tmp)/'r.svdat';recording.write_bytes(b'x')
+            with mock.patch.object(t.time,'monotonic',side_effect=lambda:clock[0]),\
+                 mock.patch.object(t.time,'sleep',side_effect=lambda s:clock.__setitem__(0,clock[0]+s)),\
+                 mock.patch.object(t.subprocess,'Popen',Silent),mock.patch.object(t,'stop_process'),\
+                 mock.patch.object(t.piny_view,'accept_license',side_effect=licence):
+                with self.assertRaises(TimeoutError) as caught:
+                    t.systemview_export('sv',recording,Path(tmp)/'out',timeout=90)
+        return launches,clock[0],str(caught.exception)
+    def test_a_launch_that_writes_nothing_is_given_up_after_the_quiet_time(self):
+        # The quiet time was measured as monotonic() minus time.time(), about minus 1.7e9 s, so it
+        # never elapsed: one silent launch used up the whole timeout and nothing was retried.
+        launches,_,message=self.run_export(0.0)
+        self.assertEqual(len(launches),3)
+        self.assertIn('wrote no export',message)
+    def test_the_v4_countdown_does_not_eat_the_export_time(self):
+        launches,end,_=self.run_export(121.0)
+        self.assertGreaterEqual(len(launches),2)
+        self.assertGreaterEqual(end-launches[0],121.0+t.EXPORT_QUIET_SECONDS)
 
 class FakeProcess:
     """Just enough of subprocess.Popen for systemview_record.

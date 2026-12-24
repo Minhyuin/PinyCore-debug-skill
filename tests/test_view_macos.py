@@ -172,13 +172,28 @@ class AcceptTests(unittest.TestCase):
         self.assertEqual(report['method'], 'cg-post-to-pid')
         self.assertEqual(report['where'], 'layout')
 
+    def test_the_v4_dialog_has_its_own_measured_button_row(self):
+        # Measured on V4.12a, macOS: Qt publishes no button to Accessibility there, and the row is
+        # License Manager | Request License Key | Continue under SFL (120s) | Decline.
+        window = {'hwnd': (4242, 1), 'title': 'No Commercial-Use License | SEGGER SystemView V4.12a',
+                  'rect': (414, 300, 1034, 603), 'pid': 4242}
+        layout = m.button_layout(window)
+        x, y = layout['Accept']['centre']
+        self.assertTrue(414 + 340 < x < 414 + 517 and 300 + 276 < y < 300 + 292, (x, y))
+        order = [layout[n]['centre'][0] for n in
+                 ('License Manager', 'Request License Key', 'Accept', 'Decline')]
+        self.assertEqual(order, sorted(order))
+        for left, right in zip(order, order[1:]):
+            self.assertGreater(right - left, 60)
+
     def test_the_real_pointer_is_the_fallback_when_the_posted_click_does_not_take(self):
         methods = []
         gone = iter([False, True])
         with mock.patch.object(m, 'child_windows', return_value=[]), \
              mock.patch.object(m, '_text_width', side_effect=lambda text, extent=13: 8 * len(text)), \
+             mock.patch.object(m, '_owner_at', return_value=4242), \
              mock.patch.object(m, '_send_click',
-                               side_effect=lambda p, pid: methods.append(
+                               side_effect=lambda p, pid=None: methods.append(
                                    'cg-post-to-pid' if pid else 'cg-hid') or methods[-1]), \
              mock.patch.object(m, 'find_dialog', side_effect=lambda pid=None: None if next(gone) else {}):
             report = m.click_accept(dialog_entry(), process_id=4242)
@@ -204,6 +219,59 @@ class AcceptTests(unittest.TestCase):
             report = m.click_accept(dialog_entry(), process_id=4242)
         self.assertFalse(report['confirmed'])
         self.assertIn('Accessibility', report['reason'])
+
+
+class PointerGuardTests(unittest.TestCase):
+    """The real pointer presses only what belongs to SystemView, never a window in front of it."""
+    WINDOW = {'hwnd': (4242, 1), 'pid': 4242, 'title': 'System Information', 'rect': (0, 0, 500, 478)}
+
+    def click(self, owner):
+        with mock.patch.object(m, '_owner_at', return_value=owner), \
+             mock.patch.object(m, '_send_click', return_value='cg-hid') as send:
+            return m.click_point(self.WINDOW, (455, 454), settle=0), send.call_count
+
+    def test_its_own_window_is_clicked(self):
+        report, sent = self.click(4242)
+        self.assertTrue(report['clicked'])
+        self.assertEqual(sent, 1)
+
+    def test_a_window_in_front_or_an_unknown_one_is_not(self):
+        for owner in (77, None):
+            report, sent = self.click(owner)
+            self.assertFalse(report['clicked'])
+            self.assertEqual(sent, 0)
+
+
+class V4MessageBoxTests(unittest.TestCase):
+    """Window titles and sizes as V4.12a showed them during the first recording on a Mac."""
+    MAIN = {'hwnd': (4242, 4), 'pid': 4242, 'rect': (50, 33, 1420, 884),
+            'title': 'SEGGER SystemView V4.12a - *New Recording - FreeRTOS | Non-Commercial Use'}
+    INFO = {'hwnd': (4242, 2), 'pid': 4242, 'rect': (475, 207, 975, 685),
+            'title': 'System Information | SEGGER SystemView V4.12a'}
+    OVERFLOW = {'hwnd': (4242, 3), 'pid': 4242, 'rect': (515, 351, 935, 542), 'title': ''}
+    SAVE = {'hwnd': (4242, 1), 'pid': 4242, 'rect': (541, 273, 911, 477), 'title': 'Save Recording'}
+    UNKNOWN = {'hwnd': (4242, 5), 'pid': 4242, 'rect': (500, 300, 900, 500), 'title': ''}
+
+    def dismiss(self, *shown):
+        clicks = []
+        with mock.patch.object(m, 'windows', return_value=list(shown)), \
+             mock.patch.object(m, 'child_windows', return_value=[]), \
+             mock.patch.object(m, 'click_point', side_effect=lambda w, p: clicks.append(p)):
+            m.dismiss_message_box(4242)
+        return clicks
+
+    def test_the_information_box_is_closed_at_its_ok_button(self):
+        self.assertEqual(self.dismiss(self.MAIN, self.INFO), [(930, 661)])
+
+    def test_the_untitled_overflow_box_is_closed(self):
+        self.assertEqual(self.dismiss(self.OVERFLOW, self.MAIN), [(873, 502)])
+
+    def test_nothing_else_is_ever_pressed(self):
+        self.assertEqual(self.dismiss(self.SAVE, self.UNKNOWN, self.MAIN), [])
+
+    def test_the_information_box_is_not_the_main_window(self):
+        with mock.patch.object(m, 'windows', return_value=[self.INFO, self.MAIN]):
+            self.assertEqual(m.find_main_window(4242), self.MAIN)
 
 
 class PermissionTests(unittest.TestCase):

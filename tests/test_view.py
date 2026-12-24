@@ -125,6 +125,53 @@ class LicenseDialogTests(unittest.TestCase):
         self.assertGreaterEqual(len(fake.presses), 2)
         self.assertIn('still present after timeout', report['note'])
 
+    def test_the_v4_countdown_is_waited_out_before_the_first_press(self):
+        # Measured on V4.12a: "Continue under SFL (120s)" is disabled for two minutes. With only
+        # `timeout` to spend (30 s in every caller) the dialog could never be answered.
+        clock = [0.0]
+        dialog = dict(DIALOG, title='No Commercial-Use License | SEGGER SystemView V4.12a')
+        presses = []
+        with unittest.mock.patch('time.monotonic', side_effect=lambda: clock[0]), \
+             unittest.mock.patch('time.sleep', side_effect=lambda s: clock.__setitem__(0, clock[0] + s)), \
+             unittest.mock.patch.object(v, 'available', return_value=True), \
+             unittest.mock.patch.object(v, '_alive', return_value=True), \
+             unittest.mock.patch.object(v, 'find_dialog', side_effect=lambda pid=None: None if presses else dialog), \
+             unittest.mock.patch.object(v, 'click_accept', side_effect=lambda *a, **k:
+                                        presses.append(clock[0]) or {'confirmed': True}):
+            report = v.accept_license(process_id=4242, timeout=30.0)
+        self.assertTrue(report['answered'])
+        self.assertEqual(len(presses), 1)
+        self.assertGreaterEqual(presses[0], 120.0)
+        self.assertEqual(report['countdown_seconds'], v.V4_COUNTDOWN_S)
+
+    def test_a_v4_dialog_that_went_out_of_sight_was_not_accepted(self):
+        # Measured on macOS: the user switched to a full-screen app during the countdown, the dialog
+        # left the window list, and the run was reported as "accepted after 0 press(es)".
+        for back_at, answered in ((60.0, True), (1e9, False)):
+            clock, presses = [0.0], []
+            dialog = dict(DIALOG, title='No Commercial-Use License | SEGGER SystemView V4.12a')
+            def find(pid=None):
+                return None if presses or 14.0 < clock[0] < back_at else dialog
+            with unittest.mock.patch('time.monotonic', side_effect=lambda: clock[0]), \
+                 unittest.mock.patch('time.sleep', side_effect=lambda s: clock.__setitem__(0, clock[0] + s)), \
+                 unittest.mock.patch.object(v, 'available', return_value=True), \
+                 unittest.mock.patch.object(v, '_alive', return_value=True), \
+                 unittest.mock.patch.object(v, 'find_main_window', return_value=None), \
+                 unittest.mock.patch.object(v, 'find_dialog', side_effect=find), \
+                 unittest.mock.patch.object(v, 'click_accept', side_effect=lambda *a, **k:
+                                            presses.append(clock[0]) or {'confirmed': True}):
+                report = v.accept_license(process_id=4242, timeout=30.0)
+            self.assertEqual(report['answered'], answered, report)
+            self.assertEqual(len(presses), int(answered))
+            if not answered:
+                self.assertIn('not on screen', report['note'])
+
+    def test_only_v4_titles_have_a_countdown(self):
+        for title, expected in (('No Commercial-Use License | SEGGER SystemView V4.12a', v.V4_COUNTDOWN_S),
+                                ('No Commercial-Use License | SEGGER SystemView V3.60e', 0.0),
+                                ('No Commercial-Use License', 0.0), (None, 0.0)):
+            self.assertEqual(v.countdown_seconds(title), expected, title)
+
     def test_accept_is_the_middle_button_not_the_right_one(self):
         # Regression, measured on the real modal: the buttons read License Manager, Accept,
         # Decline from left to right. A press on the right-hand button (the one a naive

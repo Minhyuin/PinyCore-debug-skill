@@ -236,6 +236,19 @@ _WINDOWS_SCRIPT = '''on run argv
 	return out
 end run'''
 
+#: Front-to-back owners of the on-screen windows holding a point. JXA, because CoreGraphics returns
+#: the list as CoreFoundation objects. Reads geometry only, so it needs no screen-recording grant.
+_OWNER_SCRIPT = '''ObjC.import("CoreGraphics");
+function run(argv) {
+  const x = parseFloat(argv[0]), y = parseFloat(argv[1]);
+  const all = ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo(17, 0)));
+  const hit = all.filter(w => w.kCGWindowLayer >= 0 && w.kCGWindowAlpha > 0 &&
+    ["Window Server", "Dock"].indexOf(w.kCGWindowOwnerName) < 0 &&
+    x >= w.kCGWindowBounds.X && x < w.kCGWindowBounds.X + w.kCGWindowBounds.Width &&
+    y >= w.kCGWindowBounds.Y && y < w.kCGWindowBounds.Y + w.kCGWindowBounds.Height);
+  return hit.length ? String(hit[0].kCGWindowOwnerPID) : "";
+}'''
+
 _CHILDREN_SCRIPT = '''on run argv
 	set procId to (item 1 of argv) as integer
 	set winIndex to (item 2 of argv) as integer
@@ -387,28 +400,46 @@ def find_dialog(process_id=None):
     return None
 
 
+#: V4.12a boxes as measured on macOS: the button centre from the RIGHT and BOTTOM edge, in points.
+#: Qt publishes no button there, and theirs sits bottom right, not in the middle.
+V4_INFO_BUTTON = (45, 24)
+#: "SystemView overflow events recorded." has no title; its size is the only thing that names it.
+V4_OVERFLOW_SIZE = (420, 191)
+V4_OVERFLOW_BUTTON = (62, 40)
+
+
+def _is_overflow_box(entry):
+    left, top, right, bottom = entry['rect']
+    return not (entry['title'] or '').strip() and \
+        abs(right - left - V4_OVERFLOW_SIZE[0]) <= 2 and abs(bottom - top - V4_OVERFLOW_SIZE[1]) <= 2
+
+
 def find_message_box(process_id=None):
-    """A modal box raised over the main window, or None. Matched by title, as on X11."""
-    from piny_view import MAIN_TITLE, _MESSAGEBOX_TITLES
-    main = MAIN_TITLE.casefold()
+    """A modal box raised over the main window, or None. Matched by title, as on X11.
+
+    V4 appends " | SEGGER SystemView V4.12a" to the box titles, so the known names are looked for
+    first: a test for the main window's title would skip every V4 box. Any other window, such as a
+    save panel or an unknown question, is not a message box and is never pressed.
+    """
+    from piny_view import _MESSAGEBOX_TITLES
     for entry in windows(process_id):
         folded = (entry['title'] or '').casefold()
-        if main in folded:
-            continue
-        if any(folded.startswith(known.casefold()) for known in _MESSAGEBOX_TITLES):
+        if any(folded.startswith(known.casefold()) for known in _MESSAGEBOX_TITLES) or \
+                _is_overflow_box(entry):
             return entry
     return None
 
 
 def find_main_window(process_id=None, timeout=0.0, poll=0.25):
     """The SystemView main window, waiting up to ``timeout`` seconds for it to appear."""
-    from piny_view import DIALOG_TITLE, MAIN_TITLE
+    from piny_view import DIALOG_TITLE, MAIN_TITLE, _MESSAGEBOX_TITLES
     main, dialog = MAIN_TITLE.casefold(), DIALOG_TITLE.casefold()
     deadline = time.monotonic() + max(0.0, timeout)
     while True:
         for entry in windows(process_id):
             folded = (entry['title'] or '').casefold()
-            if main in folded and dialog not in folded:
+            if main in folded and dialog not in folded and \
+                    not any(folded.startswith(known.casefold()) for known in _MESSAGEBOX_TITLES):
                 return entry
         if time.monotonic() >= deadline:
             return None
@@ -466,6 +497,14 @@ def _text_width(text, extent=BUTTON_FONT_PT):
         return None
 
 
+#: V4.12a's button row, measured on macOS from a 620x303 pt dialog: (left, right) of each button
+#: from the dialog's RIGHT edge and (top, bottom) from its BOTTOM edge. V4 has a fourth button, and
+#: its accepting one is much wider, so the V3.60e rule below does not describe this row.
+V4_BUTTONS = {'Decline': (83, 11), 'Accept': (284, 99), 'Request License Key': (451, 300),
+              'License Manager': (609, 481)}
+V4_BUTTON_ROW = (30, 9)
+
+
 def button_layout(window, client=None):
     """Where the licence dialog's three buttons are, in SCREEN points (top-left origin).
 
@@ -475,7 +514,7 @@ def button_layout(window, client=None):
     assumption. An empty dict means a label could not be measured and no position is offered.
     """
     from piny_view import (BUTTON_BOTTOM_PX, BUTTON_EDGE_PX, BUTTON_GAP_PX, BUTTON_HEIGHT_PX,
-                           BUTTON_PAD_PX)
+                           BUTTON_PAD_PX, countdown_seconds)
     rect = window.get('rect')
     if not rect:
         return {}
@@ -483,6 +522,12 @@ def button_layout(window, client=None):
     width, height = client or (right - left, bottom - top)
     if width < 100 or height < 60:
         return {}
+    if countdown_seconds(window.get('title')):
+        y = bottom - sum(V4_BUTTON_ROW) // 2
+        return {name: {'centre': (right - (far + near) // 2, y), 'span': [right - far, right - near],
+                       'client': [width, height],
+                       'label': 'Continue under SFL' if name == 'Accept' else name}
+                for name, (far, near) in V4_BUTTONS.items()}
     result = {}
     x = width - BUTTON_EDGE_PX
     for name in ('Decline', 'Accept', 'License Manager'):
@@ -559,6 +604,31 @@ def _send_click(point, pid=None):
     return 'cg-hid' if pid is None else 'cg-post-to-pid'
 
 
+def _owner_at(point):
+    """The pid whose window is frontmost at a screen point, or None when that is unknown."""
+    osascript = osascript_path()
+    if osascript is None:
+        return None
+    try:
+        done = subprocess.run([osascript, '-l', 'JavaScript', '-e', _OWNER_SCRIPT,
+                               str(point[0]), str(point[1])],
+                              capture_output=True, text=True, timeout=SCRIPT_TIMEOUT_S)
+        return int(done.stdout.strip())
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def _pointer_click(window, point):
+    """Click with the real pointer, but only where this window is what the user would hit.
+
+    MEASURED: while the user worked in a full-screen app on another Space, the dialog was not on
+    screen and a pointer click at its position would have landed in the user's own window.
+    """
+    if _owner_at(point) != _window_pid(window):
+        return None
+    return _send_click(point)
+
+
 def _window_pid(window):
     handle = _window_handle(window.get('hwnd'))
     return handle[0] if handle else window.get('pid')
@@ -593,7 +663,7 @@ def post_enter(window):
 def click_point(window, point, settle=0.35):
     """Press the real pointer at a point of the screen, the way a user would."""
     time.sleep(settle)
-    method = _send_click(point, None)
+    method = _pointer_click(window, point)
     return {'clicked': method is not None, 'x': int(point[0]), 'y': int(point[1]),
             'method': method, 'confirmed': method is not None}
 
@@ -666,7 +736,8 @@ def click_accept(window, fraction=(0.80, 0.90), process_id=None):
         # Posted to the process first (no pointer movement), then the real pointer.
         steps = ([(pid, 'cg-post-to-pid')] if pid is not None else []) + [(None, 'cg-hid')]
         for target, name in steps:
-            method = _send_click(point, target)
+            method = _send_click(point, target) if target is not None else \
+                _pointer_click(window, point)
             attempts.append({'method': method or name, 'ok': method is not None,
                              'point': [int(point[0]), int(point[1])], 'where': where})
             if method and _gone(process_id, window):
@@ -716,6 +787,7 @@ def find_default_button(window):
 
 def dismiss_message_box(process_id=None, fraction=None):
     """Read and close one open SystemView message box. Returns None when there is none."""
+    from piny_view import countdown_seconds
     box = find_message_box(process_id)
     if box is None:
         return None
@@ -726,6 +798,9 @@ def dismiss_message_box(process_id=None, fraction=None):
     report['button'] = button
     if button is not None:
         report['dismissed'] = click_point(box, button['point'])
+    elif _is_overflow_box(box) or countdown_seconds(box['title']):
+        dx, dy = V4_OVERFLOW_BUTTON if _is_overflow_box(box) else V4_INFO_BUTTON
+        report['dismissed'] = click_point(box, (box['rect'][2] - dx, box['rect'][3] - dy))
     else:
         left, top, right, bottom = box['rect']
         fx, fy = fraction or (0.5, 0.88)
