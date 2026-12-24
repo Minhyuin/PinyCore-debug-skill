@@ -9,7 +9,7 @@ description: "为 PinyCore 的 STM32H723/J-Link 开发环境自动启动 GDB 读
 
 ## 范围与状态
 
-当前实板验证只发生在 **PinyCore / STM32H723 / Windows**；探针是接在板上的 SEGGER J-Link（设备 `STM32H723VG`，序列号 `602712375`）。宿主脚本本身**支持 Windows、Linux 与 macOS**：工具发现按平台分派（`piny_tools.py` → `piny_linux.py` / `piny_macos.py`），许可证模态框有三套后端（`piny_view_win32.py` / `piny_view_x11.py` / `piny_view_macos.py`），但 Linux 与 macOS 侧都还没有在真机上驱动过这块探针、也没采过一次跟踪。架构分为项目配置、GDB/J-Link 执行器、SystemView 采集分析器；通过 `--profile` 扩展配置，不宣称已支持未测试探针。当前不需要 MCP 服务。
+实板验证做过两套：**PinyCore / STM32H723 / Windows**，以及 **STM32H723 / macOS + J-Link V9**（2026-12-24，见下面「macOS 实测」）；Windows 那套的探针是接在板上的 SEGGER J-Link（设备 `STM32H723VG`）。宿主脚本本身**支持 Windows、Linux 与 macOS**：工具发现按平台分派（`piny_tools.py` → `piny_linux.py` / `piny_macos.py`），许可证模态框有三套后端（`piny_view_win32.py` / `piny_view_x11.py` / `piny_view_macos.py`），其中 Linux 侧还没有在真机上驱动过探针、也没采过一次跟踪。架构分为项目配置、GDB/J-Link 执行器、SystemView 采集分析器；通过 `--profile` 扩展配置，不宣称已支持未测试探针。当前不需要 MCP 服务。
 
 先读 [项目与验证状态](references/pinycore.md)。2026-10-12 实板复测：
 
@@ -98,10 +98,10 @@ python $tool registers --allow-halt --memory 0x20000000 32
 
 - 无 `--symbol` 时不要求 Flash 与 ELF 一致；只报告原始寄存器/指定地址值，不据此做符号化堆栈归因。
 - 符号变量读取会先暂停并验证 ELF 与 Flash 一致；不一致就停止，不自动烧录“修好”它。
-- GDB/MI 没有分区比较命令（`-data-compare-sections` 报 `Undefined MI command`），因此校验走 `-interpreter-exec console "compare-sections"`；出现 `MISMATCH` 或没有任何 `matched` 行都判失败。控制台文本以 MI STREAM 记录（`~"..."`）返回。
+- GDB/MI 没有分区比较命令（`-data-compare-sections` 报 `Undefined MI command`），因此校验走 `-interpreter-exec console "compare-sections"`；出现 `MIS-MATCHED!`（GDB 实际打印的写法）或没有任何 `matched` 行都判失败。控制台文本以 MI STREAM 记录（`~"..."`）返回。
 - 用户表达式只允许变量、成员、常量数组下标，不能执行目标函数或赋值。
 - 自动保存 SCB 故障状态原始字节；解释时按 Cortex-M7 位定义分析，不把非零残留状态直接判作当前故障。
-- 结束时恢复进入会话前的 running/halted 状态；无法恢复时以失败返回并保留原始错误链。
+- 结束时恢复进入会话前的 running/halted 状态；无法恢复时以失败返回并保留原始错误链。**J-Link 例外**：它的附加动作本身就会停核，所以进入时读到的 `halted` 不能说明固件原来停着。此时 `initial_state` 报 `unknown`，读完恢复运行并确认；要保持暂停就加 `--leave-halted`。
 - **目标已运行时读取会明确失败**，不会挂住：GDB 以 `set mi-async on` 启动，运行态下任何寄存器/内存读取都立刻返回 `Cannot execute this command while the target is running.`。这个启动参数不能事后设置（运行中改会报 `Cannot change this setting while the inferior is running`），也不能省——省掉时 `-exec-interrupt` 15 s 超时、后续命令全部挂死。
 
 ### 构建与烧录
@@ -202,7 +202,12 @@ python $tool doctor --profile profiles\my-rig.json --write-profile profiles\my-r
 - 严格模式：`load_profile(..., discover_tools=False)`（或直接不给 `_tools`）只用 profile 原值，便于复现问题或在受控机器上定位。
 - `doctor` 是**唯一会写文件**的命令，写的前提是你点名 `--write-profile`；但它和其它命令一样会在自己的工作目录下建一个本次运行的 `artifacts/<时间戳>/` 目录（即使什么都没做）。如果你把技能装在被版本管理的目录里，记得忽略该目录。
 - **macOS**：`os.name` 在 Mac 上也是 `posix`，所以按 `sys.platform` 区分（`piny_tools.platform_key()` 返回 `darwin`），发现层在 `piny_macos.py`：`/Applications/SEGGER/JLink*`（版本无关目录优先）、`SystemView*/SystemView.app/Contents/MacOS/SystemView`（profile 写 `.app` 包也会解析到包内程序）、Arm 的 `/Applications/ArmGNUToolchain/<版本>/arm-none-eabi/bin`、Homebrew 的 `/opt/homebrew/bin`（Apple Silicon）与 `/usr/local/bin`（Intel）；可执行文件名与 Linux 相同（`JLinkGDBServerCLExe`）。模态框后端要求在「系统设置 > 隐私与安全性 > 辅助功能」里允许运行脚本的终端/IDE，`doctor` 用 `AXIsProcessTrusted` 读这个状态（不弹窗、不跑脚本），缺权限时在 `problems[]` 里写明去哪里打开；第一次自动应答还会弹一次"允许控制 System Events"的自动化授权。
-- **macOS 上尚未实测的部分**：目录与文件名来自厂商安装包与 Homebrew 的布局，唯一跑过的 Mac（Apple Silicon、macOS 27.2）上这几样工具一个都没装，`doctor --portable` 只能如实报缺；SystemView 的 macOS 版是否接受同一套命令行（`-start`/`-stop`/`-save` 与控制端口）、它的设置文件在哪（`LoadDataOnStart` 保护目前只认 Windows 的 `%APPDATA%` 路径）、对话框标题与按钮是否暴露给辅助功能，都还没量过。
+- **macOS 实测**（2026-12-24，Apple Silicon、macOS 27.2、J-Link V9 + 软件 V10.16、SystemView V4.12a、STM32H723VG）：`doctor`、`identify`、`registers`、`flash`、`record` 都在实板上跑过；还没有录到过质量合格的跟踪，所以 `compare` 只验证了会拒绝不合格数据。与 Windows/V3.60e 的差别：
+  - **许可框每次启动都有 120 s 倒计时**，期间 `Continue under SFL` 是灰的；脚本等它走完，不绕过，所以一次 `record` 至少 2 分半钟。Qt 不把按钮暴露给辅助功能，按名字按不了；`CGEventPostToPid` 也没有效果，真正生效的是移动真实指针点击（`cg-hid`），点击前会确认该位置最前面的窗口属于 SystemView，否则不点。许可框必须留在当前桌面上：切到别的桌面或全屏应用时它不可见，`record` 会报“not on screen”并失败，不会误报已接受。
+  - **V4 的 `record` 只启动一次**：命令行直接链上 `-record <ms> -save … -export-contexts … -export … -quit`，不用控制端口。经控制端口发 `-save` 会弹出系统的保存面板并卡住。V3 仍走控制端口。
+  - 丢事件时会弹一个没有标题的提示框，按尺寸识别并关闭；保存面板和不认识的窗口一律不点。
+  - **J-Link V9 的瓶颈是探针读 RTT 的吞吐，约 356 KB/s**，12 MHz 与 24 MHz 一样。记录全部 FreeRTOS API 事件的固件会大量丢事件（`context_load_sum` 只有 11.7 %），质量门会拦下；提高速率没用，要在固件里减少 API 事件。
+  - GDB server 带 `-nogui` 时，J-Link 软件若带有更新的探针固件会不经询问直接升级（SEGGER 发布说明）。V9 在 V10.16 里没有可用的新固件，不受影响；用 V11/V12 前先确认是否允许升级。
 - **Linux 上尚未实测的部分**：`doctor` 的 Linux 发现逻辑与 X11 后端有单元测试，CI 还会在 Xvfb 里断言 `libX11`/`libXtst`/`libXft` 真的加载、选中的确实是 X11 后端；但 X11 的按钮位置比例（0.80/0.90）是从 Windows 实测值挪过来的假设，且没有在 Linux 主机上驱动过探针或采过跟踪。第一次在 Linux 上跑，先 `doctor --portable` 核对 `source`，再 `identify`。
 
 ## 授权对话框的实测行为（不要退回旧做法）
@@ -232,11 +237,11 @@ python -X utf8 tools\smoke_doctor.py              # 只用示例 profile 能否�
 - `tools\check_repo.py` 是防文档腐烂的闸门，它检查的不是"文件在不在"这一件事：`PACKAGE_FILES` 里声明的文件都被 `STATUS.md`/`README.md` 点到名，且 `scripts`/`tests`/`tools` 下**每个 `*.py` 都必须被声明过**（新模块漏声明就直接失败——文件地图就是这样悄悄过期的）；文档里写的子命令确实属于它提到的那个脚本（`doctor`/`capture` 只在 `piny_debug.py`，`piny_trace.py` 只有 `analyze`/`compare`/`record`）；示例 profile 合法且不含真实路径；`profiles/pinycore.json` 没被跟踪；**四份文档里的测试基线数字与 `unittest discover` 实际跑出来的一致**（所以改完测试要同步 `SKILL.md`、`STATUS.md`、`README.md`、`references/pinycore.md`）；`--tag` 与 `scripts/piny_debug.py` 的 `__version__` 一致。
 - 版本只有一处真源：`scripts/piny_debug.py` 的 `__version__`（`piny_trace.py` 从它导入）。发版走 tag：`.github/workflows/release.yml` 在 `v*.*.*` tag 上先校验 tag 与 `__version__` 一致、单测通过，再打包源码 zip + `SHA256SUMS` 发 Release；**tag 与 `__version__` 必须在同一个提交里改**。
 - CI 有三个 job：`tests`（Ubuntu + Windows + macOS × Python 3.10/3.13；macOS 上额外断言选中的是 `piny_macos` 与 `piny_view_macos`）、`x11`（Ubuntu + Xvfb，断言 `libX11`/`libXtst`/`libXft` 加载成功且后端确实是 `piny_view_x11`）、`repo-checks`（上面三个自检脚本）——**都不需要探针、板子和 SEGGER 安装**。这也是一条设计约束：任何新检查都不要引入这些依赖，也不要引入 pip 依赖（本包只用标准库）。
-- 平台条件是**按能力判断，不是按 `sys.platform`**：`test_view.py` 的模态框与按钮识别用例在 `piny_view.available()` 为真时运行（Windows 有 user32、Linux 有 X display、macOS 有 `osascript` 都算），只有都没有时才跳过——按钮识别规则住在两个后端里，没有后端时 `find_default_button` 返回的 None 是"没得问"，不是"没找到按钮"，这两种情况必须分开；Windows 专属的用例（内置安装目录词表的 `%VAR%` 展开、注册表、只描述内置遍历的探测用例）用 `pt.inventory() is None` 守卫，也就是"本机确实走的是内置遍历"，而不是把平台名写死。这样各平台跑到的用例数一致（273），跳过的个数不同，而且这个数字是**本机事实**：普通 Windows 账户没有创建符号链接的权限所以跳过该用例（`skipped=2`），CI 的 Windows runner 有该权限所以运行它（`skipped=1`），Linux 上则换一批跳过（没有 Windows 安装目录词表与注册表，且按有没有 X display 决定模态框与按钮识别用例），macOS 上同理（本机 Apple Silicon 是 `skipped=7`）。macOS 后端的用例把 `osascript` 与 CoreGraphics 全部打桩：真去调 System Events 可能在跑测试的人屏幕上弹出授权框。跳过的是"这台机器上根本没有的东西"，而不是藏起跑不过的断言。
+- 平台条件是**按能力判断，不是按 `sys.platform`**：`test_view.py` 的模态框与按钮识别用例在 `piny_view.available()` 为真时运行（Windows 有 user32、Linux 有 X display、macOS 有 `osascript` 都算），只有都没有时才跳过——按钮识别规则住在两个后端里，没有后端时 `find_default_button` 返回的 None 是"没得问"，不是"没找到按钮"，这两种情况必须分开；Windows 专属的用例（内置安装目录词表的 `%VAR%` 展开、注册表、只描述内置遍历的探测用例）用 `pt.inventory() is None` 守卫，也就是"本机确实走的是内置遍历"，而不是把平台名写死。这样各平台跑到的用例数一致（302），跳过的个数不同，而且这个数字是**本机事实**：普通 Windows 账户没有创建符号链接的权限所以跳过该用例（`skipped=2`），CI 的 Windows runner 有该权限所以运行它（`skipped=1`），Linux 上则换一批跳过（没有 Windows 安装目录词表与注册表，且按有没有 X display 决定模态框与按钮识别用例），macOS 上同理（本机 Apple Silicon 是 `skipped=7`）。macOS 后端的用例把 `osascript` 与 CoreGraphics 全部打桩：真去调 System Events 可能在跑测试的人屏幕上弹出授权框。跳过的是"这台机器上根本没有的东西"，而不是藏起跑不过的断言。
 
 ## 验收和汇报
 
-1. 跑 `tests/` 中的单元测试（在工作区源码包内），再做本次涉及的实际路径检查。当前基线：`python -X utf8 -m unittest discover -s tests -t tests` → 273 tests, OK（本机 Windows 账户 `skipped=2`，CI 的 Windows runner `skipped=1`，Linux 上跳过的是另一批；**断言看用例数与失败数，不要照抄 skipped 的数字**）。`tests/test_tools.py` 与 `tests/test_linux.py` 覆盖可迁移性：路径优先级、PATH/安装目录/注册表探测、按文件身份去重、缺失工具的报错文案、`--write-profile` 的合并与"不点名就不写"、machine/target/chip 分类，以及 Linux 侧的安装目录/可执行文件名/版本号目录优先级/平台分派；`tests/test_macos.py` 覆盖 macOS 发现层（SEGGER 应用目录、SystemView `.app` 包、Arm `.pkg` 与 Homebrew 布局、`platform_key()`）与 `doctor` 的辅助功能提示；`tests/test_chips.py` 覆盖型号表本身（条目与实板读数/固件源码对齐、CPUID 与复位原因解码、两个家族的复位寄存器确实不同）；`tests/test_view_x11.py` 覆盖 X11 后端的几何、按钮识别、降级阶梯与 Xlib 错误处理器（libX11 对未处理协议错误是 `exit()`，不是异常）；`tests/test_view_macos.py` 覆盖 macOS 后端（AppleScript 输出解析、只按名为 Accept 的按钮、CoreGraphics 两级退路、权限诊断）。这些用例全部在临时目录或打桩下运行，**不依赖本机装了什么**。
+1. 跑 `tests/` 中的单元测试（在工作区源码包内），再做本次涉及的实际路径检查。当前基线：`python -X utf8 -m unittest discover -s tests -t tests` → 302 tests, OK（本机 Windows 账户 `skipped=2`，CI 的 Windows runner `skipped=1`，Linux 上跳过的是另一批；**断言看用例数与失败数，不要照抄 skipped 的数字**）。`tests/test_tools.py` 与 `tests/test_linux.py` 覆盖可迁移性：路径优先级、PATH/安装目录/注册表探测、按文件身份去重、缺失工具的报错文案、`--write-profile` 的合并与"不点名就不写"、machine/target/chip 分类，以及 Linux 侧的安装目录/可执行文件名/版本号目录优先级/平台分派；`tests/test_macos.py` 覆盖 macOS 发现层（SEGGER 应用目录、SystemView `.app` 包、Arm `.pkg` 与 Homebrew 布局、`platform_key()`）与 `doctor` 的辅助功能提示；`tests/test_chips.py` 覆盖型号表本身（条目与实板读数/固件源码对齐、CPUID 与复位原因解码、两个家族的复位寄存器确实不同）；`tests/test_view_x11.py` 覆盖 X11 后端的几何、按钮识别、降级阶梯与 Xlib 错误处理器（libX11 对未处理协议错误是 `exit()`，不是异常）；`tests/test_view_macos.py` 覆盖 macOS 后端（AppleScript 输出解析、只按名为 Accept 的按钮、CoreGraphics 两级退路、权限诊断）。这些用例全部在临时目录或打桩下运行，**不依赖本机装了什么**。
 2. 存在文件、非空数据、原生导出成功、目标实际状态分别核验。MCP 如未来加入，还需握手/工具枚举；不以注册成功代替执行验证。
 3. 汇报：实际读取/采集结果、配置/固件标识、数据来源、目标恢复状态、失败/覆盖限制、日志路径。不要把官方样例负载标为 PinyCore 实测。
 4. 扩展从 `profiles/*.json` 和执行器接口入手，避免为第二个项目复制一套逻辑。新增探针或 RTOS 必须有独立验证，之后再考虑薄 MCP 封装。

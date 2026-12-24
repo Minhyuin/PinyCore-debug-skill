@@ -8,7 +8,7 @@
 
 **PinyCore-debug-skill** 是一个给编码 agent 用的调试技能包：在 **[PinyCore](https://github.com/SCNU-PIONEER/PinyCore)**（STM32 + FreeRTOS）的实板上通过 J-Link 驱动 GDB 读取寄存器与符号变量，用 SEGGER SystemView 采集 CPU 负载，并导出可比较的性能报告。目标是让 agent 自己完成「读寄存器 → 采集负载 → 改代码 → 烧录 → 再采集 → 对比」的闭环。
 
-它不是通用 STM32 烧录工具，也不是 ESP32 开发技能。实板验证目前只在 **Windows + SEGGER J-Link** 上做过（STM32H723、STM32F407）；Linux 与 macOS 侧有单元测试与 CI 覆盖，但还没在实板上跑过。
+它不是通用 STM32 烧录工具，也不是 ESP32 开发技能。实板验证在 **Windows + SEGGER J-Link**（STM32H723、STM32F407）和 **macOS + J-Link V9**（STM32H723）上做过；Linux 侧有单元测试与 CI 覆盖，但还没在实板上跑过。
 
 **English**: an agent-facing debug skill for PinyCore (STM32 / FreeRTOS) firmware: drive GDB over J-Link to read registers and symbol variables, capture real-board CPU load through SEGGER SystemView, and compare before/after performance.
 
@@ -83,7 +83,7 @@ SKILL.md        agent 入口：范围、边界、运行配方、实测行为
 STATUS.md       交接文档：已验证事实、实测数值、已知缺陷、未完成项
 profiles/       pinycore.example.json 模板（本机 profile 不入库）
 scripts/        piny_debug.py（探针侧）、piny_trace.py（跟踪侧）、芯片表、工具探测与对话框后端
-tests/          273 个用例，均在临时目录或打桩下运行，不依赖板子
+tests/          302 个用例，均在临时目录或打桩下运行，不依赖板子
 tools/          仓库自检与发布辅助
 references/     pinycore.md（项目事实）、portability.md（迁移指南）
 ```
