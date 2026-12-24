@@ -220,8 +220,8 @@ machine actually has; a missing tool is reported, not invented.
   captured a trace. The X11 dialog geometry reuses the Windows-measured 0.80/0.90 fractions, which
   is why `click_accept` has a child-centre fallback and reports `where: fraction|child`.
 - Verified on a Mac (2026-12-24, Apple Silicon, macOS 27.2, J-Link V9 with software V10.16,
-  SystemView V4.12a, STM32H723VG): `doctor`, `identify`, `registers`, `flash` and `record` against a
-  real board. No trace there has passed the quality gate yet, so `compare` has only refused one. SystemView V4 publishes no buttons to Accessibility and ignores clicks posted
+  SystemView V4.12a, STM32H723VG): `doctor`, `identify`, `registers`, `flash`, `record` and `compare`
+  against a real board, with traces that pass the quality gate. SystemView V4 publishes no buttons to Accessibility and ignores clicks posted
   to its process, so its licence dialog is answered with the real pointer after its 120 s countdown.
   SKILL.md lists the differences from V3.60e. Not verified there: V3 on a Mac, Intel Macs, and
   probes newer than a V9.
