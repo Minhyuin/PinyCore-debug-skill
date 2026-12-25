@@ -48,11 +48,6 @@ ACCEPT_FRACTION = (0.80, 0.90)
 DEFAULT_BUTTON_FRACTION = (0.50, 0.88)
 #: One click press/release pair, kept short so the modal is not missed.
 CLICK_SETTLE_S = 0.35
-#: The dialog is measurable before it is responsive. Clicking the instant it exists has
-#: been observed to land on the button without effect, so wait this long after first
-#: sighting before the first press, and this long between retries.
-DIALOG_ARM_S = 3.5
-RETRY_INTERVAL_S = 3.0
 
 
 _LEFTDOWN, _LEFTUP = 0x0002, 0x0004
@@ -156,23 +151,6 @@ def _pid(hwnd):
     owner = wt.DWORD()
     _user32().GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
     return owner.value
-
-
-def _alive(process_id):
-    """True while a process id still exists, without holding a handle to it."""
-    kernel32 = ctypes.windll.kernel32
-    PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
-    STILL_ACTIVE = 259
-    handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(process_id))
-    if not handle:
-        return False
-    try:
-        code = wt.DWORD()
-        if kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
-            return code.value == STILL_ACTIVE
-        return True
-    finally:
-        kernel32.CloseHandle(handle)
 
 
 def find_dialog(process_id=None):
@@ -434,84 +412,6 @@ def click_point(window, point, settle=CLICK_SETTLE_S):
     return {'clicked': True, 'x': x, 'y': y}
 
 
-def accept_license(process_id=None, timeout=30.0, auto_accept=True, poll=0.25, fraction=None,
-                   arm_seconds=DIALOG_ARM_S, retry_interval=RETRY_INTERVAL_S,
-                   main_window_timeout=0.0):
-    """Answer the SystemView license dialog.
-
-    Returns a report dict. ``answered`` is True when the dialog was seen and is gone from
-    the screen at the end. When ``auto_accept`` is False the dialog is only observed: the
-    caller has to click it and the routine reports what it saw. The press is retried every
-    ``retry_interval`` seconds while the dialog remains, because a press that arrives
-    before the modal is responsive is silently ignored by Qt.
-
-    With ``main_window_timeout`` > 0 the main window is looked for after the dialog goes
-    away, and the result is reported in ``main_window``. That is what distinguishes "the
-    modal was dismissed" from "the application actually continued": an accepted dialog
-    whose main window never appears means the launch is wedged and the caller should
-    restart the process instead of waiting for an export that cannot happen.
-    """
-    report = {'dialog_seen': False, 'auto_accept': bool(auto_accept), 'answered': False,
-              'waited_seconds': 0.0, 'title': None, 'rect': None, 'clicks': [],
-              'main_window': None, 'method': None, 'note': None}
-    if not available():
-        report['note'] = 'not Windows: license dialog must be answered manually'
-        return report
-    start = time.monotonic()
-    dialog = None
-    while time.monotonic() - start < timeout:
-        dialog = find_dialog(process_id)
-        if dialog:
-            break
-        time.sleep(poll)
-    if not dialog:
-        report['waited_seconds'] = round(time.monotonic() - start, 2)
-        report['note'] = ('no license dialog appeared within timeout; either it was already '
-                          'answered for this session or SystemView failed to start')
-        return report
-    report['dialog_seen'] = True
-    report['title'] = dialog['title']
-    report['rect'] = list(dialog['rect'])
-    if not auto_accept:
-        report['note'] = 'auto-accept disabled; answer the dialog in the GUI'
-    armed_at = time.monotonic() + arm_seconds
-    next_press = 0.0
-    while time.monotonic() - start < timeout:
-        current = find_dialog(process_id)
-        if current is None:
-            # The dialog vanishes for BOTH answers. Enter (or the Decline button) withdraws it
-            # and then SystemView exits rc=1, so a missing dialog alone is NOT proof of consent:
-            # check the process. Measured: posted Return -> dialog gone 1 s later, rc=1.
-            if process_id is not None and not _alive(process_id):
-                report['note'] = ('the license dialog vanished but SystemView exited; the modal '
-                                  'was DECLINED, not accepted (posting Return does this)')
-                break
-            report['answered'] = True
-            break
-        now = time.monotonic()
-        if auto_accept and now >= armed_at and now >= next_press:
-            click = click_accept(current, fraction or ACCEPT_FRACTION, process_id)
-            click['method'] = 'post-click' if click.get('confirmed') else 'mouse'
-            report['clicks'].append(click)
-            report['method'] = click['method']
-            next_press = now + retry_interval
-        time.sleep(poll)
-    report['waited_seconds'] = round(time.monotonic() - start, 2)
-    if report['answered']:
-        report['note'] = 'license dialog accepted after %d press(es)' % len(report['clicks'])
-    else:
-        report['note'] = ((report['note'] + '; ') if report['note'] else '') + \
-            'license dialog still present after timeout'
-    if main_window_timeout > 0 and report['answered']:
-        window = find_main_window(process_id, timeout=main_window_timeout)
-        if window is None:
-            report['note'] += ('; the SystemView main window did not appear within '
-                              '%.1fs, so the launch is wedged' % main_window_timeout)
-        else:
-            report['main_window'] = {'title': window['title'], 'rect': list(window['rect'])}
-    return report
-
-
 def main():
     import argparse
     import json
@@ -525,6 +425,7 @@ def main():
     parser.add_argument('--main-window-timeout', type=float, default=8.0,
                         help='after the dialog is gone, wait this long for the main window')
     args = parser.parse_args()
+    from piny_view import accept_license
     result = accept_license(args.pid, args.timeout, auto_accept=not args.observe_only,
                             fraction=tuple(args.fraction),
                             main_window_timeout=args.main_window_timeout)

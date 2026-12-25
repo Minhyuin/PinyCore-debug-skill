@@ -10,7 +10,9 @@ from unittest import mock
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 import piny_view as v
+import piny_view_macos as macos
 import piny_view_win32 as win32
+import piny_view_x11 as x11
 
 DIALOG = {'hwnd': 101, 'title': 'No Commercial-Use License | SEGGER SystemView V3.60e',
           'class': 'Qt5152QWindowIcon', 'rect': (401, 237, 1135, 627)}
@@ -244,6 +246,86 @@ class LicenseDialogTests(unittest.TestCase):
         self.assertFalse(report['answered'])
         self.assertIsNone(report['backend'])
         self.assertIn('no dialog backend', report['note'])
+
+
+class StartupTests(unittest.TestCase):
+    """What ends the wait after a launch: the dialog, the main window, or the process exiting.
+
+    Each case runs against the window lookups of all three backends. Only the window list, the
+    process state, the press and the clock are replaced.
+    """
+
+    def start(self, screen, alive=True, pid=4242, dialog_goes=True):
+        """Run accept_license; ``screen(t)`` lists the windows at second t. Yields per backend."""
+        for module in (win32, x11, macos):
+            clock, presses = [0.0], []
+
+            def shown(process_id=None):
+                if presses and dialog_goes:
+                    return [dict(MAIN)]
+                return [dict(entry) for entry in screen(clock[0])]
+
+            def press(*args, **kwargs):
+                presses.append(clock[0])
+                return {'confirmed': True}
+            with self.subTest(backend=module.__name__), \
+                 mock.patch('time.monotonic', side_effect=lambda: clock[0]), \
+                 mock.patch('time.sleep', side_effect=lambda s: clock.__setitem__(0, clock[0] + s)), \
+                 mock.patch.object(v, 'backend', return_value=module), \
+                 mock.patch.object(v, 'windows', shown), \
+                 mock.patch.object(win32, '_pid', return_value=4242), \
+                 mock.patch.object(v, '_alive', return_value=alive), \
+                 mock.patch.object(v, '_diagnosis', return_value=None), \
+                 mock.patch.object(v, 'click_accept', side_effect=press):
+                yield v.accept_license(process_id=pid, timeout=30.0, main_window_timeout=1.0), presses
+
+    def assertAnswered(self, report, presses):
+        self.assertTrue(report['answered'])
+        self.assertFalse(report['licensed'])
+        self.assertEqual(len(presses), 1)
+        self.assertGreaterEqual(presses[0], v.arm_seconds())
+        self.assertIn('accepted after 1 press', report['note'])
+
+    def test_a_dialog_is_answered_as_before(self):
+        for report, presses in self.start(lambda t: [DIALOG] if t >= 1 else []):
+            self.assertAnswered(report, presses)
+
+    def test_a_main_window_alone_means_a_license_is_installed(self):
+        for report, presses in self.start(lambda t: [MAIN] if t >= 1 else []):
+            self.assertTrue(report['licensed'])
+            self.assertFalse(report['dialog_seen'])
+            self.assertFalse(report['answered'])
+            self.assertEqual(presses, [])
+            self.assertEqual(report['main_window'], {'title': MAIN['title'], 'rect': list(MAIN['rect'])})
+            self.assertLess(report['waited_seconds'], 2.0)
+            self.assertIn('license is installed', report['note'])
+
+    def test_a_main_window_that_flashes_before_the_dialog_is_not_a_license(self):
+        for report, presses in self.start(lambda t: [MAIN] if t < 0.25 else [DIALOG]):
+            self.assertAnswered(report, presses)
+
+    def test_a_dialog_over_the_main_window_wins(self):
+        for report, presses in self.start(lambda t: [MAIN, DIALOG]):
+            self.assertAnswered(report, presses)
+
+    def test_a_process_that_exits_ends_the_wait(self):
+        for report, presses in self.start(lambda t: [], alive=False):
+            self.assertFalse(report['answered'] or report['licensed'] or presses)
+            self.assertLess(report['waited_seconds'], 1.0)
+            self.assertIn('SystemView exited', report['note'])
+
+    def test_nothing_on_screen_waits_out_the_timeout(self):
+        # Another Space or a full-screen app hides both windows; one glimpse is not a licence.
+        for screen in (lambda t: [], lambda t: [MAIN] if t < 0.25 else []):
+            for report, presses in self.start(screen):
+                self.assertFalse(report['answered'] or report['licensed'] or presses)
+                self.assertGreaterEqual(report['waited_seconds'], 30.0)
+                self.assertIn('no license dialog appeared', report['note'])
+
+    def test_without_a_process_id_an_open_window_proves_nothing(self):
+        for report, _ in self.start(lambda t: [MAIN], pid=None):
+            self.assertFalse(report['licensed'])
+            self.assertGreaterEqual(report['waited_seconds'], 30.0)
 
 
 class MessageBoxTests(unittest.TestCase):

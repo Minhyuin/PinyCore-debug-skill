@@ -1431,7 +1431,7 @@ def systemview_sample(systemview,name='OS_IP_WebServer.SVDat'):
 
 
 def license_check(p):
-    """Prove the SystemView license dialog can be answered without human input.
+    """Prove SystemView gets past its license dialog, or needs none, without human input.
 
     Launches SystemView on the bundled sample recording and reports what happened to the
     modal; nothing is exported and no target is touched.
@@ -1448,7 +1448,7 @@ def license_check(p):
         report['argv']=argv
         report['license']=piny_view.accept_license(proc.pid,timeout=30)
         report['main_window']=[w['title'] for w in piny_view.windows(proc.pid)]
-        report['ok']=bool(report['license']['answered'])
+        report['ok']=bool(report['license']['answered'] or report['license']['licensed'])
         if not report['ok']:
             report['note']=('license dialog not answered; SystemView CLI parsing stays blocked. '
                             'Set --no-auto-accept-license to answer it by hand.')

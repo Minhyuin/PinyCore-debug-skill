@@ -183,7 +183,7 @@ machine actually has; a missing tool is reported, not invented.
 
 ## What has and has not been verified
 
-- Verified: the whole test suite (302 tests) runs against temporary directories
+- Verified: the whole test suite (311 tests) runs against temporary directories
   and patched probes on every platform, so it exercises the discovery logic without depending on
   what this machine has installed. The skipped count is a machine fact, not a constant: a plain
   Windows account skips 2 (no symlink privilege, no X display), the CI Windows runner skips 1, and
@@ -223,6 +223,7 @@ machine actually has; a missing tool is reported, not invented.
   SystemView V4.12a, STM32H723VG): `doctor`, `identify`, `registers`, `flash`, `record` and `compare`
   against a real board, with traces that pass the quality gate. SystemView V4 publishes no buttons to Accessibility and ignores clicks posted
   to its process, so its licence dialog is answered with the real pointer after its 120 s countdown.
+  With a licence installed there is no dialog and the scripts go straight on.
   SKILL.md lists the differences from V3.60e. Not verified there: V3 on a Mac, Intel Macs, and
   probes newer than a V9.
 

@@ -23,7 +23,7 @@
 3. [Arm GNU Toolchain](https://developer.arm.com/downloads/-/arm-gnu-toolchain-downloads)（`arm-none-eabi-gdb`）
 4. [SEGGER J-Link](https://www.segger.com/downloads/jlink/)
 5. [SEGGER SystemView](https://www.segger.com/downloads/systemview/)
-6. 应答 SystemView 许可证对话框：Linux 上另需 `libX11` / `libXtst` / `libXft`；macOS 上需在「系统设置 > 隐私与安全性 > 辅助功能」里允许运行脚本的终端或 IDE（`doctor` 会检查并提示）
+6. 应答 SystemView 许可证对话框：Linux 上另需 `libX11` / `libXtst` / `libXft`；macOS 上需在「系统设置 > 隐私与安全性 > 辅助功能」里允许运行脚本的终端或 IDE（`doctor` 会检查并提示）。有许可证时不弹框，脚本直接继续
 
 # 🌟Getting started
 
@@ -83,7 +83,7 @@ SKILL.md        agent 入口：范围、边界、运行配方、实测行为
 STATUS.md       交接文档：已验证事实、实测数值、已知缺陷、未完成项
 profiles/       pinycore.example.json 模板（本机 profile 不入库）
 scripts/        piny_debug.py（探针侧）、piny_trace.py（跟踪侧）、芯片表、工具探测与对话框后端
-tests/          302 个用例，均在临时目录或打桩下运行，不依赖板子
+tests/          311 个用例，均在临时目录或打桩下运行，不依赖板子
 tools/          仓库自检与发布辅助
 references/     pinycore.md（项目事实）、portability.md（迁移指南）
 ```

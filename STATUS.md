@@ -192,7 +192,7 @@ python -X utf8 scripts\piny_debug.py --profile profiles\pinycore-f407.json --out
 | `profiles/pinycore.example.json` | 新机器用的模板：占位路径 + 每个键的用途注释，只写 `chip` 就能表达型号，`doctor --portable` 会指出要改哪几个 |
 | `references/pinycore.md` | PinyCore 项目工具链与验证事实 |
 | `references/portability.md` | 迁移到另一台机器的完整说明：发现顺序、机器键 / 目标键 / 型号键三类、速率是测量值不是偏好、serial 不猜、错误信息、严格模式、Windows/Linux 各自的差异点、已验证/未验证边界 |
-| `tests/` | `test_debug.py`、`test_trace.py`、`test_view.py`、`test_view_x11.py`、`test_view_macos.py`、`test_tools.py`、`test_linux.py`、`test_macos.py`、`test_chips.py`、`test_check_workflows.py`；基线 `python -X utf8 -m unittest discover -s tests -t tests` → **302 tests, OK**（本机 Windows 账户 `skipped=2`；CI 的 Windows runner `skipped=1`，因为它有创建符号链接的权限；Linux 上换一批跳过。断言看用例数与失败数，不要照抄 skipped 的数字，见未完成项 12） |
+| `tests/` | `test_debug.py`、`test_trace.py`、`test_view.py`、`test_view_x11.py`、`test_view_macos.py`、`test_tools.py`、`test_linux.py`、`test_macos.py`、`test_chips.py`、`test_check_workflows.py`；基线 `python -X utf8 -m unittest discover -s tests -t tests` → **311 tests, OK**（本机 Windows 账户 `skipped=2`；CI 的 Windows runner `skipped=1`，因为它有创建符号链接的权限；Linux 上换一批跳过。断言看用例数与失败数，不要照抄 skipped 的数字，见未完成项 12） |
 | `tests/test_macos.py` | macOS 发现层：搜索目录、J-Link 版本无关目录优先、CLI 版 GDB server 优先于 GUI 版、SystemView `.app` 包内解析、Arm `.pkg` 与 Homebrew 布局、`platform_key()` 能把 Mac 与 Linux 分开、Mac 上不搜注册表也不跑 Linux 词表 |
 | `tests/test_check_workflows.py` | `check_workflows.py` 的重复 key 扫描：`labeler.yml` 双 `documentation:` 的回归、兄弟列表项与不同层级的同名 key 不算重复、`run:` 块标量的内容与跨行 flow 序列不当成 key、引号与裸写的同名 key 相撞、`.github/` 现有文件全部干净 |
 | `tests/test_view_macos.py` | macOS 后端：AppleScript 输出解析、AX 按名字只按 `Accept` 绝不按 `Decline`、无可访问按钮时按计算出的 Accept 中心先投递给进程再退到真指针、量不到字宽时退到比例并如实标注、权限缺失时 `reason` 点名辅助功能；全部 `osascript`/CoreGraphics 调用打桩 |
@@ -243,11 +243,12 @@ python -X utf8 scripts\piny_debug.py --profile profiles\pinycore-f407.json --out
         5. profile 不写 `systemview` 时 `record`/`analyze` 找不到已安装的 SystemView；
         6. 导出的静默计时混用了 `monotonic()` 与 `time()`，从不触发；
         7. V4 的 120 s 倒计时、四个按钮的位置、消息框标题后缀，以及控制端口 `-save` 弹保存面板的问题。
+    - **有许可证时不弹框，脚本直接继续（2026-12-25，分支 `fix/licensed-start`）**：`accept_license()` 同时看许可框、主窗口和进程退出，不再空等 30 s；`license-check` 把“已有许可证”也算通过；Windows 后端里重复的那份 `accept_license()` 已并入 `piny_view.py`。三个后端都有打桩测试；`license-check` 在 macOS 的 V4.12a（已装许可证）上通过，等了 3.9–4.5 s。真实导出也已验证：一份 10 s 的录制从启动到结束 3.8 s，123132 个事件，时间、事件、任务名与旧导出逐行相同；SystemView 干完就退出，脚本没看到主窗口，走的是“进程退出”那一支（`licensed` 为 `false`，等了 3.36 s，退出码 0）。有许可证时从板子录制还没有验证。
 
 ## 下一步建议
 
 1. ~~**把 F407 的 SystemView 采集弄通**~~ **已完成（2026-10-13）**：根因是采集器沿用了 SystemView 自己记住的 RTT 控制块地址，修复后 `record --profile profiles\pinycore-f407.json` 实板通过（`artifacts/f407-trace-4/`，`usable true`、零丢弃、负载求和 100.0 %）。现在**两块板的"读寄存器/读符号"和"CPU 负载"四条路径都是实板验证过的**；换板子仍然只需要 profile 里一个 `chip`，但 CPU 负载只对同一根探针、同一台机器实测过。
-2. **同步两份已安装副本**（`.dsh` 与 Codex）：型号表与 `-rttcbaddr` 修复落地后它们都落后了（仓库现在 302 个用例、多出 `scripts/piny_chips.py` 与 `tests/test_chips.py`）。按 `git ls-files` 逐文件 SHA256 对齐再跑一遍 `unittest discover`，做法见未完成项 5。
+2. **同步两份已安装副本**（`.dsh` 与 Codex）：型号表与 `-rttcbaddr` 修复落地后它们都落后了（仓库现在 311 个用例、多出 `scripts/piny_chips.py` 与 `tests/test_chips.py`）。按 `git ls-files` 逐文件 SHA256 对齐再跑一遍 `unittest discover`，做法见未完成项 5。
 3. 在固件侧改掉跟踪身份字符串（需先批准，见未完成项 3），然后两块板各跑一次基线 `record --seconds 20` 留档，作为后续优化的对照（未完成项 4 的前置）。
 4. 真正的下一步优化候选已定位（`Src/System/INS/INS.cpp:53-104` 的 ~946 Hz 轮询、单次 169 µs 且抖动仅 0.7 %）；F407 实板这一次的 `insTask` 读数是 **33.21 %**（168 MHz，与 H723 不是同一套硬件结论，不要直接相减）。**不要**在未获指示时改动 PinyCore 源码。
 5. 拿到第二台 Windows 机器（或一台 Linux 机器）时先跑 `doctor --portable`，核对 `source` 字段是否符合预期（未完成项 10、12）；Linux 机器上再补一次实板 `identify`/`record`，那样未完成项 12 才算真的收尾。

@@ -852,6 +852,25 @@ class RegistersOverJLinkTests(unittest.TestCase):
     def test_a_core_that_does_not_resume_is_an_error(self):
         with self.assertRaisesRegex(RuntimeError,'did not resume'):self.run_registers(resumes=False)
 
+class LicenseCheckTests(unittest.TestCase):
+    def check(self,**license):
+        import piny_view
+        with tempfile.TemporaryDirectory() as base:
+            sample=Path(base)/'sample.svdat';sample.write_bytes(b'x')
+            with patch.object(d,'tool_path',return_value='SystemView'),\
+                 patch.object(d,'systemview_sample',return_value=sample),\
+                 patch.object(d.subprocess,'Popen'),patch.object(d,'stop_process') as stop,\
+                 patch.object(piny_view,'windows',return_value=[]),\
+                 patch.object(piny_view,'accept_license',return_value=dict({'answered':False,'licensed':False},**license)):
+                report=d.license_check({})
+            stop.assert_called_once();return report
+    def test_an_answered_dialog_and_an_installed_license_both_pass(self):
+        for outcome in ('answered','licensed'):
+            report=self.check(**{outcome:True})
+            self.assertTrue(report['ok'],outcome);self.assertNotIn('note',report)
+    def test_neither_is_a_failure(self):
+        report=self.check();self.assertFalse(report['ok']);self.assertIn('not answered',report['note'])
+
 class UnnamedSystemViewTests(unittest.TestCase):
     def test_a_profile_that_names_no_systemview_uses_the_installed_one(self):
         # MEASURED on macOS: doctor said "usable", then record failed with "no systemview was found"

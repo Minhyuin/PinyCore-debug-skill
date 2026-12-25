@@ -493,10 +493,16 @@ def accept_license(process_id=None, timeout=30.0, auto_accept=True, poll=0.25, f
     consent. Enter (or Decline) withdraws it and SystemView then exits rc=1, which is why the
     process is checked before ``answered`` is set. Measured on Windows: posted Return -> dialog
     gone 1 s later, rc=1.
+
+    With a licence installed there is no dialog: the main window opens within a second. That
+    returns at once with ``licensed`` True, ``main_window`` filled in and ``answered`` False. A
+    process that exits before either window is seen ends the wait too, with ``licensed`` False: a
+    short job with a licence installed finishes that fast. Both need ``process_id``:
+    without it the window could belong to another SystemView that was already open.
     """
     import time
     report = {'dialog_seen': False, 'auto_accept': bool(auto_accept), 'answered': False,
-              'waited_seconds': 0.0, 'title': None, 'rect': None, 'clicks': [],
+              'licensed': False, 'waited_seconds': 0.0, 'title': None, 'rect': None, 'clicks': [],
               'main_window': None, 'method': None, 'backend': backend_name(), 'note': None}
     if not available():
         report['note'] = ('no dialog backend for this session: answer the license dialog by '
@@ -506,10 +512,24 @@ def accept_license(process_id=None, timeout=30.0, auto_accept=True, poll=0.25, f
     arm_seconds = arm_seconds if arm_seconds is not None else sys.modules[__name__].arm_seconds()
     start = time.monotonic()
     dialog = None
+    main_seen = False
     while time.monotonic() - start < timeout:
+        # The main window is read BEFORE the dialog, so "no dialog" is true after it was seen.
+        window = find_main_window(process_id) if process_id is not None else None
         dialog = find_dialog(process_id)
         if dialog:
             break
+        if window and main_seen:             # twice in a row: not a window that flashed at startup
+            report['licensed'] = True
+            report['main_window'] = {'title': window['title'], 'rect': list(window['rect'])}
+            report['note'] = 'a license is installed: no license dialog, the main window is open'
+        elif process_id is not None and not _alive(process_id):
+            report['note'] = ('SystemView exited before a license dialog or its main window was seen; '
+                              'a short job with a license installed ends like this too')
+        if report['note']:
+            report['waited_seconds'] = round(time.monotonic() - start, 2)
+            return report
+        main_seen = window is not None
         time.sleep(poll)
     if not dialog:
         report['waited_seconds'] = round(time.monotonic() - start, 2)
